@@ -15,6 +15,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "1.3.15",
+          "buildVersion": "37",
+          "date": "2026-11-28T23:03:42Z",
+          "localizedDescription": "Built from 3cdf4ec",
+          "downloadURL": "https://github.com/arjankahlon/noscroll/releases/download/v1.3.15/Following.ipa",
+          "size": 1008954,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.3.14",
           "buildVersion": "36",
           "date": "2026-11-27T23:46:38Z",
@@ -94,21 +103,12 @@
           "downloadURL": "https://github.com/arjankahlon/noscroll/releases/download/v1.3.5/Following.ipa",
           "size": 871320,
           "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.3.4",
-          "buildVersion": "26",
-          "date": "2026-11-24T15:07:12Z",
-          "localizedDescription": "Built from 5e8e2a6",
-          "downloadURL": "https://github.com/arjankahlon/noscroll/releases/download/v1.3.4/Following.ipa",
-          "size": 871685,
-          "minOSVersion": "17.0"
         }
       ],
-      "version": "1.3.14",
-      "versionDate": "2026-11-27T23:46:38Z",
-      "downloadURL": "https://github.com/arjankahlon/noscroll/releases/download/v1.3.14/Following.ipa",
-      "size": 1006748
+      "version": "1.3.15",
+      "versionDate": "2026-11-28T23:03:42Z",
+      "downloadURL": "https://github.com/arjankahlon/noscroll/releases/download/v1.3.15/Following.ipa",
+      "size": 1008954
     }
   ],
   "news": []
