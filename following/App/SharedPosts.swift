@@ -91,24 +91,18 @@ final class SharedAnalysis: ObservableObject {
 
     func run(_ g: SharedGroup) async {
         var imgs: [String: UIImage] = [:]
-        var post: UIImage?
         let page = await Self.postPage(g.code)
         await withTaskGroup(of: (String, UIImage?).self) { tg in
             for m in g.members {
                 tg.addTask { (m.username, await Self.load(m.url)) }
             }
-            // The post itself, as its author posted it: its own text doesn't count as added.
-            tg.addTask { ("", await Self.load(page.image)) }
-            for await (n, i) in tg {
-                if n.isEmpty { post = i } else if let i { imgs[n] = i }
-            }
+            for await (n, i) in tg { if let i { imgs[n] = i } }
         }
         images = imgs
         let members = g.members
         let cgs = imgs.compactMapValues { $0.cgImage }
-        let postCG = post?.cgImage
         let caption = page.caption
-        let result = await Task.detached { Self.analyze(members, cgs, postCG, caption) }.value
+        let result = await Task.detached { Self.analyze(members, cgs, caption) }.value
         added = result
         // The story row's bubble shows the plainest copy.
         if let plain = members.first(where: { result[$0.username]?.kind == .nothing && $0.vurl.isEmpty }),
@@ -143,35 +137,27 @@ final class SharedAnalysis: ObservableObject {
         return UIImage(data: d)
     }
 
-    /// The lines of text on a picture. small: also tiny or uncertain text (left out on a copy:
-    /// there it's the post's small print, shrunk, and often misread).
-    nonisolated private static func read(_ img: CGImage, small: Bool = true) -> [String] {
+    /// The lines of text on a picture, each with where it is (fractions, top-left origin).
+    /// Tiny or uncertain reads are left out.
+    nonisolated private static func read(_ img: CGImage) -> [(text: String, box: CGRect)] {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
         req.usesLanguageCorrection = false
         try? VNImageRequestHandler(cgImage: img).perform([req])
         return (req.results ?? []).compactMap { o in
-            guard let c = o.topCandidates(1).first else { return nil }
-            if !small, o.boundingBox.height < 0.018 || c.confidence < 0.4 { return nil }
-            return c.string
+            guard let c = o.topCandidates(1).first, o.boundingBox.height >= 0.012, c.confidence >= 0.3 else { return nil }
+            let b = o.boundingBox
+            return (c.string, CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
         }
     }
 
-    nonisolated private static func analyze(_ members: [SharedGroup.Member], _ imgs: [String: CGImage], _ post: CGImage?, _ caption: String) -> [String: SharedAdded] {
-        // Text on each copy, as letters and digits only (no spaces, so text that wraps
-        // differently still matches). Only lines with words: a lone number or a letter or two is
-        // usually part of the post (a score, a jersey number).
-        var lines: [String: [(shown: String, key: [Character])]] = [:]
-        for (n, img) in imgs {
-            lines[n] = read(img, small: false).map { ($0, Array(norm($0))) }.filter { $0.key.filter(\.isLetter).count >= 3 }
-        }
-        let joined = lines.mapValues { Array($0.flatMap(\.key)) }
-        // The post's own text (read from the post at full size, so its small print reads well).
-        // (and its caption, from the post's page).
-        let imageText = post.map { Array(read($0).flatMap { norm($0) }) } ?? []
-        let captionText = Array(norm(caption))
-        let postText = imageText + captionText
-        // Small gray copies, and the one most copies agree on, pixel by pixel.
+    /// What each person added. The post's box is found in the copy most copies agree on (the
+    /// post is the big sharp rectangle on Instagram's blurred background), then moved and sized
+    /// to each person's copy by lining their copy up with it (so it follows a post they moved or
+    /// resized). Text: only what's outside their post's box, minus the post's "@author" (and its
+    /// caption, in Instagram's other repost layout). Anything else they put on it: what still
+    /// differs once their copy is lined up.
+    nonisolated private static func analyze(_ members: [SharedGroup.Member], _ imgs: [String: CGImage], _ caption: String) -> [String: SharedAdded] {
         let w = 54, h = 96
         let grays = imgs.compactMapValues { gray($0, w, h) }
         var median = [UInt8](repeating: 0, count: w * h)
@@ -182,57 +168,97 @@ final class SharedAnalysis: ObservableObject {
                 median[i] = v[v.count / 2]
             }
         }
+        let box = grays.count >= 3 ? postBox(median, w, h) : nil
+        let captionText = Array(norm(caption))
+        // The post's author (Instagram's label under the post): "… - author on <date>: …".
+        let author = caption.range(of: #"- ([A-Za-z0-9._]+) on "#, options: .regularExpression)
+            .map { Array(norm(String(caption[$0].dropFirst(2).dropLast(4)))) } ?? []
+        var lines: [String: [(shown: String, key: [Character], box: CGRect)]] = [:]
+        for (n, img) in imgs {
+            lines[n] = read(img).map { ($0.text, Array(norm($0.text)), $0.box) }.filter { $0.key.filter(\.isLetter).count >= 3 }
+        }
+        let joined = lines.mapValues { Array($0.flatMap(\.key)) }
         var out: [String: SharedAdded] = [:]
         for m in members {
             var a = SharedAdded()
             // An add-on most copies have came with the post (a reel's music), not from them.
             let peers = members.filter { $0.username != m.username }
             a.other = m.extras.filter { e in peers.filter { $0.extras.contains(e) }.count < max(1, peers.count / 2) }
+            // Their copy lined up with the consensus: where their post is.
+            let fit = grays[m.username].map { aligned($0, median, w, h) }
+            var theirs: CGRect?
+            if let box, let fit {
+                let cx = Double(w) / 2, cy = Double(h) / 2
+                func mx(_ x: Double) -> Double { ((x - cx) * fit.scale + cx + Double(fit.dx)) / Double(w) }
+                func my(_ y: Double) -> Double { ((y - cy) * fit.scale + cy + Double(fit.dy)) / Double(h) }
+                theirs = CGRect(x: mx(box.minX), y: my(box.minY), width: mx(box.maxX) - mx(box.minX), height: my(box.maxY) - my(box.minY))
+            }
             var otherLayout = false
             if let mine = lines[m.username] {
                 let others = joined.filter { $0.key != m.username }.map(\.value)
-                // Text that's in the post, or on most of the other copies (like the post's
-                // "@author" Instagram puts under it), wasn't added. Close counts: the text reader
-                // can misread a letter or two on a small copy.
                 let need = max(1, (others.count + 1) / 2)
-                let isPost: ([Character]) -> Bool = { k in
-                    (!postText.isEmpty && near(k, postText)) || others.filter({ near(k, $0) }).count >= need
-                }
-                // Instagram's other repost layout (the post with its header and caption) shows
-                // the caption: a copy with caption text the others don't have is that layout, and
-                // the layout itself isn't something they added.
-                // (Word by word: a line can run the caption together with other text.)
-                let captionWords = captionText.isEmpty ? 0 : mine.flatMap { $0.shown.split(separator: " ") }.filter { w in
-                    let k = Array(norm(String(w)))
-                    return k.count >= 5 && near(k, captionText) && !(!imageText.isEmpty && near(k, imageText)) &&
-                        others.filter({ near(k, $0) }).count < need
+                // Instagram's other repost layout shows the post's caption: not something they added.
+                let captionWords = captionText.isEmpty ? 0 : mine.flatMap { $0.shown.split(separator: " ") }.filter { wd in
+                    let k = Array(norm(String(wd)))
+                    return k.count >= 5 && near(k, captionText) && others.filter({ near(k, $0) }).count < need
                 }.count
                 if captionWords >= 2 { otherLayout = true }
-                for l in mine where !isPost(l.key) {
-                    // A line can run their words together with the post's (its "@author" beside
-                    // their text): keep only their words, and drop misread emoji ("=", "*").
-                    let words = l.shown.split(separator: " ").map(String.init).filter { w in
-                        let k = Array(norm(w))
-                        return !k.isEmpty && !(k.count >= 5 && isPost(k))
-                    }
-                    let kept = words.joined(separator: " ")
+                for l in mine {
+                    // Inside their post: the post's own text.
+                    if let theirs, theirs.contains(CGPoint(x: l.box.midX, y: l.box.midY)) { continue }
+                    // The post's "@author", on (nearly) every copy.
+                    if !author.isEmpty, near(author, l.key) || near(l.key, author) { continue }
+                    if others.filter({ near(l.key, $0) }).count >= need { continue }
+                    // The post's caption and title from Instagram, even badly misread: a line that's
+                    // recognizably the same is the post's, not theirs.
+                    if !captionText.isEmpty, near(l.key, captionText, loose: true) { continue }
+                    // Drop misread emoji ("=", "*"), and the author's name or caption words run
+                    // into their line.
+                    let kept = l.shown.split(separator: " ").map(String.init).filter { wd in
+                        let k = Array(norm(wd))
+                        if k.isEmpty { return false }
+                        if k.count >= 5, !author.isEmpty, near(k, author) { return false }
+                        if k.count >= 5, !captionText.isEmpty, near(k, captionText, loose: true) { return false }
+                        return true
+                    }.joined(separator: " ")
                     if norm(kept).filter(\.isLetter).count < 3 { continue }
                     if !a.text.contains(kept) { a.text.append(kept) }
                 }
             }
             // (Not for a reel: each copy's still is a different moment of it.)
-            if a.text.isEmpty, !otherLayout, m.vurl.isEmpty, grays.count >= 3, let g = grays[m.username] {
-                // Differs from the plain copy: first line their copy up with it (the post moved or
-                // resized counts as nothing added), then see if anything still differs.
-                if changed(g, median, w, h, scale: 1, dx: 0, dy: 0) > 0.02,
-                   aligned(g, median, w, h) > 0.02 {
-                    a.other.append("Drawing, sticker or picture")
-                    if let img = imgs[m.username] { a.crop = UIImage(cgImage: img) }   // their whole copy
-                }
+            if a.text.isEmpty, !otherLayout, m.vurl.isEmpty, grays.count >= 3, let g = grays[m.username], let fit,
+               changed(g, median, w, h, scale: 1, dx: 0, dy: 0) > 0.02, fit.residual > 0.02 {
+                a.other.append("Drawing, sticker or picture")
+                if let img = imgs[m.username] { a.crop = UIImage(cgImage: img) }   // their whole copy
             }
             out[m.username] = a
         }
         return out
+    }
+
+    /// The post in the consensus copy (small-grid cells): the longest run of rows that are
+    /// mostly sharp (Instagram blurs the background around it), then the columns sharp along it.
+    nonisolated private static func postBox(_ m: [UInt8], _ w: Int, _ h: Int) -> CGRect? {
+        var sharp = [Bool](repeating: false, count: w * h)
+        for y in 0..<(h - 1) {
+            for x in 0..<(w - 1) {
+                let i = y * w + x
+                sharp[i] = abs(Int(m[i]) - Int(m[i + 1])) + abs(Int(m[i]) - Int(m[i + w])) > 14
+            }
+        }
+        var rowOK = (0..<h).map { y in (0..<w).filter { sharp[y * w + $0] }.count > w / 4 }
+        for y in 1..<(h - 2) where !rowOK[y] && rowOK[y - 1] && (rowOK[y + 1] || rowOK[y + 2]) { rowOK[y] = true }
+        var best = (0, -1), start = -1
+        for y in 0...h {
+            let ok = y < h && rowOK[y]
+            if ok && start < 0 { start = y }
+            if !ok && start >= 0 { if y - start > best.1 - best.0 { best = (start, y) }; start = -1 }
+        }
+        let (y0, y1) = best
+        guard y1 - y0 >= h / 6 else { return nil }
+        let colOK = (0..<w).map { x in (y0..<y1).filter { sharp[$0 * w + x] }.count > (y1 - y0) / 5 }
+        guard let x0 = colOK.firstIndex(of: true), let x1 = colOK.lastIndex(of: true) else { return nil }
+        return CGRect(x: Double(x0), y: Double(y0), width: Double(x1 + 1 - x0), height: Double(y1 - y0))
     }
 
     /// How much of a copy differs from the plain one (share of the small grid), after moving and
@@ -271,7 +297,7 @@ final class SharedAnalysis: ObservableObject {
 
     /// The least a copy differs once lined up with the plain one: the post moved (up to about a
     /// fifth of the screen) and resized (80% to 125%).
-    nonisolated private static func aligned(_ g: [UInt8], _ ref: [UInt8], _ w: Int, _ h: Int) -> Double {
+    nonisolated private static func aligned(_ g: [UInt8], _ ref: [UInt8], _ w: Int, _ h: Int) -> (residual: Double, scale: Double, dx: Int, dy: Int) {
         var best = changed(g, ref, w, h, scale: 1, dx: 0, dy: 0)
         var at = (1.0, 0, 0)
         for scale in stride(from: 0.8, through: 1.25, by: 0.05) {
@@ -283,22 +309,26 @@ final class SharedAnalysis: ObservableObject {
             }
         }
         // Then finer around the best.
+        var fine = at
         for scale in stride(from: at.0 - 0.04, through: at.0 + 0.04, by: 0.01) {
             for dy in (at.2 - 2)...(at.2 + 2) {
                 for dx in (at.1 - 2)...(at.1 + 2) {
-                    best = min(best, changed(g, ref, w, h, scale: scale, dx: dx, dy: dy))
+                    let c = changed(g, ref, w, h, scale: scale, dx: dx, dy: dy)
+                    if c < best { best = c; fine = (scale, dx, dy) }
                 }
             }
         }
-        return best
+        return (best, fine.0, fine.1, fine.2)
     }
 
     /// Whether this text appears somewhere in that text, allowing about one wrong letter in four
     /// (none for a short word).
-    nonisolated private static func near(_ pat: [Character], _ text: [Character]) -> Bool {
+    nonisolated private static func near(_ pat: [Character], _ text: [Character], loose: Bool = false) -> Bool {
         let m = pat.count
         guard m > 0 else { return true }
-        let k = m < 6 ? 0 : m / 4   // a short word has to match exactly
+        // A short word has to match exactly; loose (the caption: OCR can garble it) allows about
+        // one wrong letter in three.
+        let k = m < 6 ? 0 : (loose ? m / 3 : m / 4)
         var col = Array(0...m)
         for c in text {
             var diag = col[0]
