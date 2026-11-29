@@ -282,7 +282,11 @@
 
   // Stories strip: keep only Instagram's story row on the page.
   var isolated = [], stripBox = null, lastHeight = 0;
+  // Instagram's own "seen" / "not seen" label on each bubble it shows (every story of theirs
+  // watched, or not): true, false, or missing for bubbles not drawn yet.
   var storySeen = {};
+  // Back on the row after Instagram's story viewer: what's seen is looked up again.
+  var wasOnStory = false;
 
   function restoreStrip() {
     for (var i = isolated.length - 1; i >= 0; i--) {
@@ -315,13 +319,12 @@
   function stripStep() {
     if (TAB !== 'stories') return;
     if (location.pathname !== '/') {
-      // Instagram's story viewer is open: show the page as it is. Opening someone's stories
-      // shows you at least one, so they count as seen.
-      var sv = /^\/stories\/([^/]+)\//.exec(location.pathname);
-      if (sv && sv[1] !== 'highlights') storySeen[decodeURIComponent(sv[1])] = true;
+      // Instagram's story viewer is open: show the page as it is.
+      if (/^\/stories\//.test(location.pathname)) wasOnStory = true;
       if (isolated.length) restoreStrip();
       return;
     }
+    if (wasOnStory) { wasOnStory = false; kindsFor = -1; kindsRetry = 0; lookupKinds(); }
     var first = document.querySelector('[role="button"][aria-label^="Story by "]');
     if (!first) return;
     // The row: the outermost full-width box around the first story that is no taller than the
@@ -445,13 +448,13 @@
       var u = r.user || {};
       if (saved.indexOf(u.username) !== -1) return;
       var g = slotOf[u.username];
-      if (g ? !groupUnseen(g) : ((r.seen && r.seen >= r.latest_reel_media) || storySeen[u.username])) seenBefore[u.username] = true;
+      if (g ? !groupUnseen(g) : (storySeen.hasOwnProperty(u.username) ? storySeen[u.username] : (r.seen && r.seen >= r.latest_reel_media))) seenBefore[u.username] = true;
       else (skipKinds[u.username] === 'post' ? onlyPosts : onlyVideos).push(u);
     });
     people = people.concat(onlyPosts, onlyVideos);
     tray.forEach(function (r) { var u = r.user || {}; if (seenBefore[u.username]) people.push(u); });
     var key = JSON.stringify([saved, watched, people.length, Object.keys(st.pics || {}).length, storyKinds, marksRed(), online,
-      Object.keys(storySeen).length, groups.map(function (g) { return g.code + groupUnseen(g); })]);
+      JSON.stringify(storySeen), groups.map(function (g) { return g.code + groupUnseen(g); })]);
     if (row && row.__key === key) return;
     if (!row) {
       row = document.createElement('div');
@@ -555,12 +558,19 @@
           var t = tray.filter(function (x) { return String(x.id) === String(r.id); })[0] || {};
           var name = (r.user && r.user.username) || ((t.user || {}).username) || '';
           if (name) { out[name] = kindOf(r); info[name] = shareSummary(r, t); }
+          // Fresh seen times for the counter (the row's list is only as new as the page).
+          if (t && t.id) {
+            if (r.seen) t.seen = Math.max(t.seen || 0, r.seen);
+            var last = Math.max.apply(null, (r.items || []).map(function (x) { return x.taken_at || 0; }).concat([0]));
+            if (last) t.latest_reel_media = Math.max(t.latest_reel_media || 0, last);
+          }
         });
       }
       storyKinds = out;
       saveKinds();
       shareInfo = info;
       buildGroups();
+      if (stripBox) reportStripHeight(stripBox);
       kindsFor = v;
     } catch (e) { kindsRetry = Date.now() + 60000; }
     kindsBusy = false;
@@ -897,7 +907,6 @@
           enterStack(stackOf(decodeURIComponent(sv[1])));
           return r;
         }
-        if (sv && sv[1] !== 'highlights') storySeen[decodeURIComponent(sv[1])] = true;
         return r;
       };
     });
@@ -1020,15 +1029,20 @@
     var labels = document.querySelectorAll('[role="button"][aria-label^="Story by "]');
     for (var i = 0; i < labels.length; i++) {
       var lm = /^Story by (.+), (seen|not seen)$/.exec(labels[i].getAttribute('aria-label') || '');
-      if (lm && lm[2] === 'seen') storySeen[lm[1]] = true;
+      if (lm) storySeen[lm[1]] = lm[2] === 'seen';
     }
-    var total = 0, seenN = 0, dayAgo = Date.now() / 1000 - 86400;
+    // People with every story seen (so it goes back down when someone posts something new):
+    // Instagram's own label where it shows their bubble, else Instagram's seen time; offline,
+    // everything of theirs saved and watched here; hidden in a stack, the stack opened here.
+    var total = 0, seenN = 0;
+    var watchedAll = offlineState.watched || [];
     tray.forEach(function (r) {
       var u = r.user || {};
       if (String(u.pk) === me) return;
       total++;
-      if ((r.seen && (r.seen >= r.latest_reel_media || r.seen > dayAgo)) || storySeen[u.username] ||
-          (offlineState.watchedAny || []).indexOf(u.username) !== -1) seenN++;
+      var all = storySeen.hasOwnProperty(u.username) ? storySeen[u.username] : !!(r.seen && r.seen >= r.latest_reel_media);
+      var stack = stackOf(u.username);
+      if (all || watchedAll.indexOf(u.username) !== -1 || (stack && (groupSeen[stack.code] || []).indexOf(u.username) !== -1)) seenN++;
     });
     var c = document.getElementById('fl-story-count');
     if (!c) {
