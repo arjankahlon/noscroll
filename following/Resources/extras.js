@@ -1840,16 +1840,14 @@
     a.appendChild(like);
     a.appendChild(cm);
     a.appendChild(sh);
-    // Public accounts: a "..." menu (hide their bio, mute their posts, unfollow).
+    // A "..." menu on every post (mute their posts; public accounts also: bio, unfollow).
     p.__flUser = user;
-    if (!isPrivate(m)) {
-      var more = el('button', 'more-b');
-      more.type = 'button';
-      more.setAttribute('aria-label', 'More options');
-      more.appendChild(icon(LINES, false));
-      more.addEventListener('click', function (e) { e.preventDefault(); openPostMenu(m, p); });
-      a.appendChild(more);
-    }
+    var more = el('button', 'more-b');
+    more.type = 'button';
+    more.setAttribute('aria-label', 'More options');
+    more.appendChild(icon(LINES, false));
+    more.addEventListener('click', function (e) { e.preventDefault(); openPostMenu(m, p); });
+    a.appendChild(more);
     a.appendChild(sv);
     p.appendChild(a);
 
@@ -2108,7 +2106,8 @@
     });
   }
 
-  // The "..." menu on a public account's post: an Instagram-style sheet from the bottom.
+  // The "..." menu on a post: an Instagram-style sheet from the bottom. Private accounts get
+  // Mute only (unfollowing one would lose access to their posts).
   function openPostMenu(m, cardEl) {
     var u = m.user || {}, id = userId(u), name = u.username || '';
     var old = document.getElementById('fl-menu');
@@ -2152,7 +2151,7 @@
         say("Muted @" + name + "'s posts. Unmute in App settings or their profile's menu.");
       }, function () { say("Couldn't mute. Try again from their profile."); });
     });
-    row('Unfollow', 'red', function (b) {
+    if (!isPrivate(m)) row('Unfollow', 'red', function (b) {
       // Asks once more before unfollowing.
       if (!b.__sure) { b.__sure = true; b.textContent = 'Tap again to unfollow @' + name; return; }
       b.textContent = 'Unfollowing…';
@@ -3285,6 +3284,54 @@
     row.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); row.__flTap(); }, true);
   }
 
+  // A story's "..." menu (Instagram's viewer, from the row or a profile): "Mute account" /
+  // "Unmute account" (their posts and stories), checked with Instagram when the menu opens.
+  function storyMenuStep() {
+    var sm = /^\/stories\/([A-Za-z0-9._]+)\//.exec(location.pathname);
+    if (!sm || sm[1] === 'highlights') return;
+    var dialog = [].filter.call(document.querySelectorAll('[role="dialog"]'), function (d) {
+      return [].some.call(d.querySelectorAll('button, [role="button"]'), function (b) { return (b.textContent || '').trim() === 'Report'; });
+    })[0];
+    if (!dialog || dialog.querySelector('.fl-mute-row')) return;
+    var buttons = [].slice.call(dialog.querySelectorAll('button, [role="button"]'));
+    var cancel = buttons.filter(function (b) { return (b.textContent || '').trim() === 'Cancel'; })[0];
+    // Look like the menu's other rows (not the red Report one).
+    var model = buttons.filter(function (b) { var t = (b.textContent || '').trim(); return t && t !== 'Report' && t !== 'Cancel'; })[0] || cancel;
+    if (!model) return;
+    var username = sm[1].toLowerCase();
+    var row = model.cloneNode(true);   // a copy: none of Instagram's own action
+    row.classList.add('fl-mute-row');
+    var leaf = [].filter.call(row.querySelectorAll('*'), function (e) { return e.childElementCount === 0 && e.textContent.trim(); })[0] || row;
+    leaf.textContent = 'Mute account';
+    (cancel || model).parentNode.insertBefore(row, cancel || model.nextSibling);
+    var id = (window.__flUserIds || {})[username] || '', muted = null;
+    var tr = (window.__flTray || []).filter(function (r) { return ((r.user || {}).username || '').toLowerCase() === username; })[0];
+    if (!id && tr) id = String(tr.user.pk);
+    var ready = (id ? Promise.resolve(id) : igGet('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(username))
+      .then(function (j) { return id = String(((j.data || {}).user || {}).id || ''); }))
+      .then(function (uid) { return uid ? igGet('/api/v1/friendships/show/' + uid + '/') : null; })
+      .then(function (j) { muted = !!(j && (j.muting || j.is_muting_reel)); leaf.textContent = muted ? 'Unmute account' : 'Mute account'; },
+        function () { muted = false; });
+    row.__flTap = function () {
+      if (row.__busy || !id) return;
+      row.__busy = true;
+      var on = !muted;
+      leaf.textContent = on ? 'Muting…' : 'Unmuting…';
+      igAction('/api/v1/friendships/' + (on ? 'mute' : 'unmute') + '_posts_or_story_from_follow/',
+        { target_posts_author_id: id, target_reel_author_id: id }).then(function () {
+        muted = on;
+        reportMuted(id, sm[1], on);
+        leaf.textContent = on ? 'Muted' : 'Unmuted';
+        setTimeout(function () {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+        }, 700);
+      }, function () { leaf.textContent = "Couldn't do that, try again"; })
+        .then(function () { row.__busy = false; });
+    };
+    row.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); row.__flTap(); }, true);
+    void ready;
+  }
+
   /* ---------- run ---------- */
   var queued = false;
   function tick() {
@@ -3309,6 +3356,7 @@
     feedbackDmStep();
     inboxBackStep();
     profileMenuStep();
+    storyMenuStep();
     speedButtonStep();
     // The app's feed is in place (or this isn't the Home feed): show the page.
     if (!feedCoverNeeded()) document.documentElement.classList.remove('fl-early');
