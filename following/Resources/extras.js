@@ -3041,7 +3041,12 @@
   var repostLetThrough = null;
   document.addEventListener('click', function (e) {
     var t = e.target && e.target.closest && e.target.closest('[role="button"],button');
-    if (!t || t.closest('#fl-confirm') || !t.querySelector('svg[aria-label="Repost"]')) return;
+    if (!t || t.closest('#fl-confirm')) return;
+    // Only the Repost button itself: a tap that lands on a bigger box around a whole post or
+    // reel (it can, when the reel's own overlay lets taps through, as with Apple's controls)
+    // is something else, like the back arrow.
+    var icon = t.querySelector('svg[aria-label="Repost"]');
+    if (!icon || icon.closest('[role="button"],button') !== t || t.querySelectorAll('svg').length > 1) return;
     if (repostLetThrough === t) { repostLetThrough = null; return; }
     e.preventDefault();
     e.stopPropagation();
