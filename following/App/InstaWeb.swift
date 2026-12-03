@@ -123,10 +123,13 @@ final class InstaWebController: NSObject, ObservableObject {
         webView.allowsBackForwardNavigationGestures = true
         super.init()
         // On a story, the edge swipes are Instagram's (to the next or previous person), not iOS's
-        // back and forward between pages.
+        // back and forward between pages. On the story row itself, none: a swipe from the edge
+        // would go "forward" to a story already watched and squeeze it into the row.
+        let isRow = tab == .stories
         storyObserver = webView.observe(\.url, options: [.new]) { wv, _ in
-            let story = wv.url?.path.hasPrefix("/stories/") ?? false
-            DispatchQueue.main.async { if wv.allowsBackForwardNavigationGestures == story { wv.allowsBackForwardNavigationGestures = !story } }
+            let path = wv.url?.path ?? ""
+            let off = path.hasPrefix("/stories/") || (isRow && (path == "/" || path.isEmpty))
+            DispatchQueue.main.async { if wv.allowsBackForwardNavigationGestures == off { wv.allowsBackForwardNavigationGestures = !off } }
         }
 
         content.add(MessageProxy(self), name: "following")
