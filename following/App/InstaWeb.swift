@@ -154,17 +154,31 @@ final class InstaWebController: NSObject, ObservableObject {
 
     // MARK: Your profile on a fresh start
 
-    /// Plain white over the Profile tab while your profile first loads, so you don't see it
-    /// drawing and resizing itself; it fades out once the page says it's ready (at most 8 s).
+    /// A picture of your profile as you last saw it (taken each time the Profile tab is open and
+    /// ready), over the tab while the page loads on a fresh start, so it shows at once, offline
+    /// too. It fades once the page says it's ready; offline (the page can't load) it stays.
     private var cover: UIView?
+    private var profileLoadFailed = false
+    private static var profilePicture: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("profile-page.png")
+    }
 
     private func showSavedProfile() {
         guard cover == nil else { return }
-        // 1.3.4 kept a picture of the profile here; no longer used.
-        let old = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("profile-snapshot.jpg")
-        try? FileManager.default.removeItem(at: old)
-        let v = UIView()
-        v.backgroundColor = .systemBackground
+        // Older builds' picture (kept at the wrong size).
+        try? FileManager.default.removeItem(at: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("profile-snapshot.jpg"))
+        let v: UIView
+        // Read back at the screen's scale (a saved PNG forgets it: it showed 3 times too big).
+        if let d = try? Data(contentsOf: Self.profilePicture), let img = UIImage(data: d, scale: UIScreen.main.scale) {
+            let iv = UIImageView(image: img)
+            iv.contentMode = .top
+            iv.clipsToBounds = true
+            iv.backgroundColor = .systemBackground
+            v = iv
+        } else {
+            v = UIView()
+            v.backgroundColor = .systemBackground
+        }
         v.isUserInteractionEnabled = false
         v.translatesAutoresizingMaskIntoConstraints = false
         webView.addSubview(v)
@@ -173,7 +187,11 @@ final class InstaWebController: NSObject, ObservableObject {
             v.leadingAnchor.constraint(equalTo: webView.leadingAnchor), v.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
         ])
         cover = v
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.hideSavedProfile() }
+        // Never stays over a page that did load; offline it stays (there's nothing under it).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, !self.profileLoadFailed else { return }
+            self.hideSavedProfile()
+        }
     }
 
     private func hideSavedProfile() {
@@ -182,9 +200,33 @@ final class InstaWebController: NSObject, ObservableObject {
         UIView.animate(withDuration: 0.2, animations: { v.alpha = 0 }, completion: { _ in v.removeFromSuperview() })
     }
 
-    /// The page says your profile is drawn and sized: drop the white cover.
+    /// The page says your profile is drawn and sized: drop the cover, and keep a fresh picture.
     private func profileReady() {
+        profileLoadFailed = false
         hideSavedProfile()
+        saveProfilePicture(after: 1.5)
+    }
+
+    /// Keeps a picture of the Profile tab as it is now (your own profile at the top of the page).
+    func saveProfilePicture(after delay: Double = 0.8) {
+        guard tab == .profile else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.cover == nil, !self.webView.isLoading, self.webView.window != nil,
+                  let path = self.webView.url?.path, path.split(separator: "/").count == 1,
+                  self.webView.scrollView.contentOffset.y < 40 else { return }
+            self.webView.takeSnapshot(with: nil) { img, _ in
+                guard let data = img?.pngData() else { return }
+                try? FileManager.default.createDirectory(at: Self.profilePicture.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: Self.profilePicture, options: .atomic)
+            }
+        }
+    }
+
+    /// Offline on a fresh start: the page can't load, so the saved picture stays.
+    func profileLoadFailed(_ failed: Bool) {
+        guard tab == .profile else { return }
+        profileLoadFailed = failed
+        if !failed, cover != nil, !webView.isLoading { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.hideSavedProfile() } }
     }
 
     /// Open an address in this tab. Counts as its first load, so the tab doesn't replace it with
@@ -240,6 +282,10 @@ final class InstaWebController: NSObject, ObservableObject {
         }
         if type == "profileReady" {
             profileReady()
+            return
+        }
+        if type == "feedReady" {
+            HomeBoot.shared.feedReady()
             return
         }
         if type == "profilePic", let address = dict["value"] as? String {
@@ -324,6 +370,8 @@ extension InstaWebController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         onCommit?()
+        profileLoadFailed(false)
+        if tab == .home { HomeBoot.shared.homeCommitted() }
     }
 
     /// iOS can kill a background web view to save memory; reload instead of sitting blank.
@@ -340,10 +388,13 @@ extension InstaWebController: WKNavigationDelegate {
         DebugHooks.log("\(tab.title) failed \(error)")
     }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        DebugHooks.log("\(tab.title) failed provisional \(error)")
-    }
     #endif
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        #if DEBUG
+        DebugHooks.log("\(tab.title) failed provisional \(error)")
+        #endif
+        profileLoadFailed(true)
+    }
 }
 
 extension InstaWebController: WKUIDelegate {

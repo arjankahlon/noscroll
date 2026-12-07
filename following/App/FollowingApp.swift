@@ -100,6 +100,7 @@ struct RootTabs: View {
     @ObservedObject private var settingsPane = SettingsPane.shared
     @ObservedObject private var offlineStories = OfflineStories.shared
     @ObservedObject private var sharedPosts = SharedPosts.shared
+    @ObservedObject private var homeBoot = HomeBoot.shared
     @ObservedObject private var profilePic = ProfilePic.shared
 
     /// Icons only, no labels. Profile shows your own picture once the app has it.
@@ -165,6 +166,8 @@ struct RootTabs: View {
                 ForEach(InstaTab.barTabs) { tab in
                     InstaWebView(controller: tabs.controller(for: tab))
                         .ignoresSafeArea(.container, edges: .bottom)
+                        // A fresh start: the app's own Home until the real one is in.
+                        .overlay { if tab == .home && homeBoot.active { HomeBootView() } }
                         .toolbar(tabs.barHidden.contains(tab) ? .hidden : .visible, for: .tabBar)
                         .tag(tab)
                         .tabItem { tabLabel(tab) }
@@ -240,10 +243,11 @@ final class TabWebViews: ObservableObject {
         return c
     }
 
-    /// A DM chat (/direct/t/...), or a new message.
+    /// A DM chat (/direct/t/...), a new message, or a story opened in a tab (from a chat, a
+    /// profile or Search): Instagram's own bottom bar (reply, like) would sit under the tab bar.
     nonisolated static func needsFullHeight(_ url: URL?) -> Bool {
         guard let path = url?.path else { return false }
-        return path.hasPrefix("/direct/t/") || path.hasPrefix("/direct/new")
+        return path.hasPrefix("/direct/t/") || path.hasPrefix("/direct/new") || path.hasPrefix("/stories/")
     }
 
     func goHome(_ tab: InstaTab) {
@@ -310,6 +314,8 @@ final class TabWebViews: ObservableObject {
 
     func didShow(_ tab: InstaTab) {
         controller(for: tab).reloadIfSignedOut()
+        // Each time the Profile tab is opened: a fresh picture of it for the next fresh start.
+        if tab == .profile { controller(for: tab).saveProfilePicture(after: 1.5) }
         // Back on Home: a "You're all caught up" check on screen draws itself in again.
         if tab == .home {
             controller(for: tab).webView.evaluateJavaScript("window.__flReplayCheck && window.__flReplayCheck()", completionHandler: nil)

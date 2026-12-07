@@ -1135,6 +1135,7 @@
       return FEEDS_ON.indexOf(m) !== -1 ? m : DEFAULT_FEED;
     } catch (e) { return DEFAULT_FEED; }
   }
+  window.__flSetFeedMode = function (m) { if (FEEDS_ON.indexOf(m) !== -1) setFeedMode(m); };
   function setFeedMode(m) {
     var changed = m !== feedMode();
     try { sessionStorage.setItem(MODE_KEY, m); } catch (e) {}
@@ -2560,7 +2561,10 @@
     var source = ff.unliked ? 'home' : FEEDS[mode].source;
     var nextCursor = ff.unliked ? (ff.r.started ? ff.r.next : '') : (ff.started ? ff.next : '');
     var hasMore = ff.unliked ? (ff.r.more && !ff.collapsed) : (ff.more && !ff.caughtUp && !(ff.earlier && ff.collapsed));
-    if (near && hasMore && typeof nextCursor === 'string' && !ff.loading && !ff.error && ff.emptyRun < 15 && ready) {
+    // The feed is drawn (posts, or "You're all caught up"): the app's own loading screen goes.
+    if (list.children.length && !window.__flFeedReadySent) { window.__flFeedReadySent = true; post({ type: 'feedReady' }); }
+    // Waiting while offline stories download (tapped on the loading screen): stories first.
+    if (near && hasMore && typeof nextCursor === 'string' && !ff.loading && !ff.error && ff.emptyRun < 15 && ready && !window.__flHoldFeed) {
       ff.loading = true;
       var state = ff;
       var before = ff.cards;

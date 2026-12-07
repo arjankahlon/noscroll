@@ -100,6 +100,7 @@ final class StoriesModel: ObservableObject {
             self?.freezeRow()
             strip?.webView.reload()
         }
+        HomeBoot.shared.home = home.webView
         // The Friends feed opens posts, profiles and comments full screen over the feed.
         home.onMessage = { [weak self] type, value in
             guard type == "openOverlay", let s = value as? String, let url = URL(string: s),
@@ -182,6 +183,7 @@ final class StoriesModel: ObservableObject {
     }
 
     private func rowReady() {
+        HomeBoot.shared.rowReady()
         rowSnapshot?.removeFromSuperview()
         rowSnapshot = nil
         awaitingTimer?.invalidate()

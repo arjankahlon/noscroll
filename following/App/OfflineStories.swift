@@ -701,7 +701,6 @@ struct OfflineStoryViewer: View {
     @State private var note: String?
     @FocusState private var typing: Bool
     @StateObject private var vid = StoryVideo()
-    private let duration: Double = 5
     private let tick = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
     private var reel: OfflineStories.Reel? { reels.indices.contains(reelIndex) ? reels[reelIndex] : nil }
@@ -786,20 +785,18 @@ struct OfflineStoryViewer: View {
             markWatched()
         }
         .onReceive(tick) { _ in
-            // A video plays itself (with its sound), paused along with the story; its own
-            // length sets the pace of the bar.
+            // Nothing moves on by itself: only a tap goes to the next story. A video plays (with
+            // its sound), paused along with the story, and stops at its end; its bar shows how
+            // far it's got. A photo's bar is full.
             if let item, item.isVideo, let url = store.fileURL(item.file) {
                 vid.show(url)
-                guard !paused else { vid.player.pause(); return }
+                guard !paused, !vid.ended else { vid.player.pause(); return }
                 vid.player.play()
                 progress = vid.fraction
-                if vid.ended { next() }
                 return
             }
             vid.show(nil)
-            guard !paused, item != nil else { return }
-            progress += 0.05 / duration
-            if progress >= 1 { next() }
+            if item != nil, progress != 1 { progress = 1 }
         }
         .onDisappear { vid.show(nil) }
     }
