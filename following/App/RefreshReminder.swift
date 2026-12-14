@@ -23,6 +23,15 @@ final class RefreshReminder: ObservableObject {
     /// The newer version waiting in SideStore ("1.0.10"), if there is one.
     @Published private(set) var updateVersion: String?
     private var signingDue = false
+    /// The banner (or its instructions) was opened since it last appeared: "Tap once completed"
+    /// shows on the right. Kept across launches (SideStore may close the app meanwhile).
+    @Published private(set) var guideOpened = UserDefaults.standard.bool(forKey: RefreshReminder.guideOpenedKey)
+    private static let guideOpenedKey = "following.refreshGuideOpened"
+    /// When you last tapped "Tap once completed" for a refresh. A SideStore refresh only installs a
+    /// new profile on the phone, not inside the app, so the app can't see it: this is its clock.
+    private static let refreshedKey = "following.refreshedAt"
+    /// The newest build at that tap: its update banner stays away (a newer one brings it back).
+    private static let dismissedBuildKey = "following.dismissedBuild"
     private let launched = Date()
     private static let lastCheckKey = "following.updateCheckedAt"
     private static let latestKey = "following.latestBuild"
@@ -53,14 +62,18 @@ final class RefreshReminder: ObservableObject {
     func update() {
         // The newest build seen on GitHub before (no network needed).
         let d = UserDefaults.standard
-        if let mine = Self.localBuild, d.integer(forKey: Self.latestKey) > mine {
+        let latest = d.integer(forKey: Self.latestKey)
+        if let mine = Self.localBuild, latest > mine, latest > d.integer(forKey: Self.dismissedBuildKey) {
             updateVersion = d.string(forKey: Self.latestVersionKey) ?? "1.0.\(d.integer(forKey: Self.latestKey))"
         } else {
             updateVersion = nil
         }
         if let profile = Self.signingDates() {
-            expires = profile.expires
-            signingDue = Date().timeIntervalSince(profile.created) >= Self.remindAfterDays * 86400
+            // The later of the app's own profile and your last "Tap once completed".
+            var refreshed = profile.created
+            if let tapped = d.object(forKey: Self.refreshedKey) as? Date, tapped > refreshed { refreshed = tapped }
+            expires = refreshed.addingTimeInterval(profile.expires.timeIntervalSince(profile.created))
+            signingDue = Date().timeIntervalSince(refreshed) >= Self.remindAfterDays * 86400
         } else {
             expires = nil
             signingDue = false
@@ -108,7 +121,8 @@ final class RefreshReminder: ObservableObject {
                 guard let self else { return }
                 UserDefaults.standard.set(build, forKey: Self.latestKey)
                 UserDefaults.standard.set(version, forKey: Self.latestVersionKey)
-                self.updateVersion = build > mine ? version : nil
+                let dismissed = UserDefaults.standard.integer(forKey: Self.dismissedBuildKey)
+                self.updateVersion = build > mine && build > dismissed ? version : nil
                 self.show = self.signingDue || self.updateVersion != nil
             }
         }.resume()
@@ -116,25 +130,47 @@ final class RefreshReminder: ObservableObject {
 
     /// The banner's line: a new build, or the 7-day signing clock.
     var bannerTitle: String {
-        showsUpdate ? "LocalDevVPN → Update in SideStore" : "LocalDevVPN → Refresh in SideStore"
+        showsUpdate ? "Update ready in SideStore" : "Refresh due \(dueText)"
     }
 
     /// The banner is about a new version (not just the 7-day clock).
     var showsUpdate: Bool { updateVersion != nil }
 
-    var bannerDetail: String {
-        // A new version: the title says it all. The 7-day clock: how long is left.
-        showsUpdate ? "" : expiryText
+    /// "in 2 days", "in 1 day", "today", "now" (past the date).
+    var dueText: String {
+        guard let expires else { return "soon" }
+        let hours = expires.timeIntervalSinceNow / 3600
+        if hours <= 0 { return "now" }
+        if hours < 12 { return "today" }
+        let days = max(1, Int((hours / 24).rounded()))
+        return days == 1 ? "in 1 day" : "in \(days) days"
     }
 
-    /// "Expires in 2 days", "Expires today", "Expired".
+    /// For the instructions page: "2 days left", "expires today", "expired".
     var expiryText: String {
         guard let expires else { return "" }
         let hours = expires.timeIntervalSinceNow / 3600
         if hours <= 0 { return "expired" }
-        if hours < 24 { return "expires today" }
-        let days = Int((hours / 24).rounded(.down))
+        if hours < 12 { return "expires today" }
+        let days = max(1, Int((hours / 24).rounded()))
         return days == 1 ? "1 day left" : "\(days) days left"
+    }
+
+    /// The banner or its instructions were opened while it was up.
+    func guideWasOpened() {
+        guard show, !guideOpened else { return }
+        guideOpened = true
+        UserDefaults.standard.set(true, forKey: Self.guideOpenedKey)
+    }
+
+    /// "Tap once completed": the refresh (or update) is done; the banner goes until it's due again.
+    func markCompleted() {
+        let d = UserDefaults.standard
+        if signingDue { d.set(Date(), forKey: Self.refreshedKey) }
+        if updateVersion != nil { d.set(d.integer(forKey: Self.latestKey), forKey: Self.dismissedBuildKey) }
+        guideOpened = false
+        d.set(false, forKey: Self.guideOpenedKey)
+        update()
     }
 
     /// The creation and expiry dates of the profile SideStore signed this copy with. None in the
@@ -162,7 +198,8 @@ final class RefreshReminder: ObservableObject {
     }
 }
 
-/// A slim orange strip under the status bar: one centred line.
+/// A slim purple strip under the status bar: "Refresh due in 2 days (i)" on the left; once
+/// the banner or its instructions were opened, "Tap once completed" on the right.
 struct RefreshBanner: View {
     @ObservedObject var reminder: RefreshReminder
 
@@ -172,22 +209,27 @@ struct RefreshBanner: View {
                 .font(.system(size: 14, weight: .bold))
             Text(reminder.bannerTitle)
                 .font(.system(size: 15, weight: .semibold))
-            if !reminder.bannerDetail.isEmpty {
-                Text("· \(reminder.bannerDetail)")
-                    .font(.system(size: 15, weight: .regular))
-                    .opacity(0.85)
-            }
             // (i): how to refresh, full screen (so does a tap anywhere on the banner).
             Image(systemName: "info.circle")
                 .font(.system(size: 16, weight: .semibold))
+            Spacer(minLength: 8)
+            if reminder.guideOpened {
+                Button { reminder.markCompleted() } label: {
+                    Text("Tap once completed")
+                        .font(.system(size: 15, weight: .semibold))
+                        .underline()
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
         }
         .lineLimit(1)
-        .minimumScaleFactor(0.85)
+        .minimumScaleFactor(0.8)
         .foregroundStyle(.white)
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 4)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RefreshGuideView.instagramPurple.ignoresSafeArea(edges: .top)) // Instagram purple, #833AB4
         .contentShape(Rectangle())
         .onTapGesture { Guide.shared.show = true }

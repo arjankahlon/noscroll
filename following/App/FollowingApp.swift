@@ -127,6 +127,7 @@ struct RootTabs: View {
         }
         // How to refresh in SideStore: from the (i) above the stories or on the orange banner.
         .fullScreenCover(isPresented: $guide.show) { RefreshGuideView(reminder: reminder) }
+        .onChange(of: guide.show) { _, open in if open { reminder.guideWasOpened() } }
         // The app's settings: from the Following icon on your profile. Pages reload when it
         // closes if anything changed.
         .fullScreenCover(isPresented: $settingsPane.show, onDismiss: {

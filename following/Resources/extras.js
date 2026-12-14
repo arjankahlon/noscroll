@@ -1183,6 +1183,11 @@
       '#fl-ff .slide{flex:0 0 100%;scroll-snap-align:center;height:100%;display:flex;align-items:center;justify-content:center;background:#000}',
       '#fl-ff .slide img,#fl-ff .slide video{width:100%;height:100%;object-fit:cover;display:block}',
       '#fl-ff .slide{position:relative}',
+      '#fl-ff .tg-b{position:absolute;left:10px;bottom:10px;width:28px;height:28px;border:0;border-radius:50%;padding:0;background:rgba(0,0,0,.6);color:#fff;display:flex;align-items:center;justify-content:center;z-index:3}',
+      '#fl-ff .tg-b svg{width:14px;height:14px}',
+      '#fl-ff .tg{position:absolute;transform:translate(-50%,8px);background:rgba(0,0,0,.78);color:#fff;font:600 13px/16px -apple-system,system-ui,sans-serif;padding:6px 9px;border-radius:6px;white-space:nowrap;z-index:3;display:none}',
+      '#fl-ff .tg:before{content:"";position:absolute;left:50%;top:-5px;margin-left:-5px;border:5px solid transparent;border-top:0;border-bottom-color:rgba(0,0,0,.78)}',
+      '#fl-ff .slide.tags-on .tg{display:block}',
       '#fl-ff .pip{all:unset;position:absolute;top:10px;left:10px;width:34px;height:34px;border-radius:17px;background:rgba(18,18,18,.6);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;-webkit-tap-highlight-color:transparent}',
       '#fl-ff .pip svg{width:20px;height:20px}',
       '#fl-ff .spd{all:unset;position:absolute;top:10px;right:10px;min-width:44px;height:32px;padding:0 12px;box-sizing:border-box;border-radius:16px;background:rgba(18,18,18,.6);color:#fff;font:700 15px/32px -apple-system,system-ui,sans-serif;text-align:center;cursor:pointer;-webkit-tap-highlight-color:transparent}',
@@ -1410,7 +1415,32 @@
       img.src = bestImage(m);
       s.appendChild(img);
     }
+    addTags(s, m);
     return s;
+  }
+  // People tagged in a photo (as in Instagram's app): a person button in the corner; tapping it
+  // shows their names where they're tagged, and tapping a name opens their profile.
+  var TAG_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5Zm0 2c-4.42 0-8 2.24-8 5v1a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1c0-2.76-3.58-5-8-5Z"/></svg>';
+  function addTags(s, m) {
+    var tags = ((m.usertags || {}).in || []).filter(function (t) { return t && t.user && t.user.username; });
+    if (!tags.length) return;
+    var b = el('button', 'tg-b');
+    b.type = 'button';
+    b.setAttribute('aria-label', 'Tags');
+    b.innerHTML = TAG_ICON;
+    var toggle = function (e) { e.preventDefault(); e.stopPropagation(); s.classList.toggle('tags-on'); };
+    b.addEventListener('click', toggle);
+    s.appendChild(b);
+    tags.forEach(function (t) {
+      var pos = t.position || [0.5, 0.5];
+      var name = t.user.username;
+      var tag = el('a', 'tg', name);
+      tag.href = '/' + name + '/';
+      tag.style.left = Math.min(92, Math.max(8, pos[0] * 100)) + '%';
+      tag.style.top = Math.min(88, Math.max(2, pos[1] * 100)) + '%';
+      tag.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); openOver('/' + name + '/'); });
+      s.appendChild(tag);
+    });
   }
 
   function cookie(name) {
@@ -1881,17 +1911,35 @@
       }
     };
     renderLikes();
-    like.addEventListener('click', function () { toggleLike(m, like, renderLikes); });
+    // On the touch itself: iOS can take a first tap on a button as a hover and never send the
+    // click (the double tap, handled apart, always worked). The click that may follow is ignored.
+    var likeTouch = null, likeTouched = 0;
+    like.addEventListener('touchstart', function (e) {
+      var t = e.touches && e.touches[0];
+      likeTouch = t ? { x: t.clientX, y: t.clientY } : null;
+    }, { passive: true });
+    like.addEventListener('touchend', function (e) {
+      var t = e.changedTouches && e.changedTouches[0];
+      if (!likeTouch || !t || Math.abs(t.clientX - likeTouch.x) > 10 || Math.abs(t.clientY - likeTouch.y) > 10) return;
+      e.preventDefault();
+      likeTouched = Date.now();
+      toggleLike(m, like, renderLikes);
+    });
+    like.addEventListener('click', function () {
+      if (Date.now() - likeTouched < 800) return;
+      toggleLike(m, like, renderLikes);
+    });
 
     // Double-tap the photo to like, as in the app: it only ever likes (never unlikes), with the
     // big heart.
-    var lastTap = 0, lastX = 0, lastY = 0;
-    media.addEventListener('click', function (e) {
+    var lastTap = 0, lastX = 0, lastY = 0, tagTimer = 0, touchTapAt = 0, mediaTouch = null;
+    var onPhotoTap = function (x, y, target, e) {
       var now = Date.now();
-      var close = Math.abs(e.clientX - lastX) < 40 && Math.abs(e.clientY - lastY) < 40;
+      var close = Math.abs(x - lastX) < 40 && Math.abs(y - lastY) < 40;
       if (now - lastTap < 320 && close) {
         lastTap = 0;
-        e.preventDefault();
+        clearTimeout(tagTimer);
+        if (e) e.preventDefault();
         var pop = el('div', 'pop');
         pop.appendChild(icon(HEART, true));
         media.appendChild(pop);
@@ -1899,7 +1947,31 @@
         if (!m.has_liked) toggleLike(m, like, renderLikes);
         return;
       }
-      lastTap = now; lastX = e.clientX; lastY = e.clientY;
+      lastTap = now; lastX = x; lastY = y;
+      // One tap on a photo (not a second one: that likes): its tags show or hide, as in the app.
+      if (target && target.closest && target.closest('video, button, a')) return;
+      clearTimeout(tagTimer);
+      tagTimer = setTimeout(function () {
+        var i = Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+        var slide = track.children[i];
+        if (slide && slide.querySelector('.tg-b')) slide.classList.toggle('tags-on');
+      }, 330);
+    };
+    // On the touch itself (iOS can drop the click of a tap); the click is the fallback.
+    media.addEventListener('touchstart', function (e) {
+      var t = e.touches && e.touches[0];
+      mediaTouch = t && e.touches.length === 1 ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+    }, { passive: true });
+    media.addEventListener('touchend', function (e) {
+      var t = e.changedTouches && e.changedTouches[0];
+      if (!mediaTouch || !t || Math.abs(t.clientX - mediaTouch.x) > 10 || Math.abs(t.clientY - mediaTouch.y) > 10 || Date.now() - mediaTouch.at > 400) return;
+      if (e.target.closest && e.target.closest('video, button, a')) return;
+      touchTapAt = Date.now();
+      onPhotoTap(t.clientX, t.clientY, e.target, null);
+    });
+    media.addEventListener('click', function (e) {
+      if (Date.now() - touchTapAt < 700) return;
+      onPhotoTap(e.clientX, e.clientY, e.target, e);
     });
     p.appendChild(t);
 

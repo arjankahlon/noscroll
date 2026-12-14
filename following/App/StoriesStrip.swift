@@ -133,6 +133,7 @@ final class StoriesModel: ObservableObject {
             let storyUser = story ? wv.url?.pathComponents.dropFirst(2).first : nil
             Task { @MainActor in
                 guard let self else { return }
+                if open && !self.expanded { self.keepRowPicture() }
                 if self.onStoryPage != story { self.onStoryPage = story }
                 if let u = storyUser, u != "highlights", !OfflineStories.shared.offline { OfflineStories.shared.instagramViewerOpening(username: u) }
                 // Still on the row while a tapped post or profile starts loading: stay open.
@@ -149,6 +150,7 @@ final class StoriesModel: ObservableObject {
     /// Open a post, profile or comments from the feed full screen.
     func open(_ url: URL) {
         guard let strip else { return }
+        keepRowPicture()
         opening = true
         expanded = true
         place()
@@ -164,10 +166,26 @@ final class StoriesModel: ObservableObject {
     /// Hide the row until the page has trimmed itself to it (or 3 seconds pass).
     private func waitForRow() {
         awaitingRow = true
+        // Back from a story or profile: the row as it was, in its place, until the fresh one is
+        // trimmed (no empty gap, and never Instagram's whole page).
+        if rowSnapshot == nil, let snap = savedRow, let home {
+            snap.frame = CGRect(x: 0, y: 0, width: home.webView.bounds.width, height: max(height, 120))
+            home.webView.scrollView.addSubview(snap)
+            rowSnapshot = snap
+        }
+        savedRow = nil
         awaitingTimer?.invalidate()
-        awaitingTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
+        // A slow page: still shown in the end (after long enough that it's trimmed).
+        awaitingTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.rowReady() }
         }
+    }
+
+    /// A picture of the row, taken as it opens a story or profile, for the way back.
+    private var savedRow: UIView?
+    private func keepRowPicture() {
+        guard let strip, !expanded, savedRow == nil, strip.webView.superview != nil, !strip.webView.isHidden else { return }
+        savedRow = strip.webView.snapshotView(afterScreenUpdates: false)
     }
 
     /// A still picture of the story row, over it while it reloads.
