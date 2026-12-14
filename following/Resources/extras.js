@@ -287,6 +287,28 @@
   var storySeen = {};
   // Back on the row after Instagram's story viewer: what's seen is looked up again.
   var wasOnStory = false;
+  // Stories opened in Instagram's viewer here, by person (their ids, from the address), and each
+  // person's newest story id (from the lookup): once you've opened someone's newest story they
+  // count as seen at once, without waiting for Instagram (it sends "seen" in batches, so asking
+  // it right after you close the viewer can still get the old answer).
+  var viewedIds = {}, newestId = {};
+  try { viewedIds = JSON.parse(localStorage.getItem('following.viewedIds') || '{}') || {}; } catch (e) {}
+  try { newestId = JSON.parse(localStorage.getItem('following.newestId') || '{}') || {}; } catch (e) {}
+  function noteViewed(path) {
+    var m = /^\/stories\/([^/]+)\/(\d+)/.exec(path || '');
+    if (!m || m[1] === 'highlights') return;
+    var name = decodeURIComponent(m[1]);
+    // A repost in a stack, reached from the row: the stack viewer took over, nothing was watched.
+    if (!window.__flFromProfile && stackOf(name)) return;
+    var list = viewedIds[name] || (viewedIds[name] = []);
+    if (list.indexOf(m[2]) !== -1) return;
+    list.push(m[2]);
+    if (list.length > 40) list.splice(0, list.length - 40);
+    try { localStorage.setItem('following.viewedIds', JSON.stringify(viewedIds)); } catch (e) {}
+  }
+  function openedNewest(name) {
+    return !!(newestId[name] && (viewedIds[name] || []).indexOf(newestId[name]) !== -1);
+  }
 
   function restoreStrip() {
     for (var i = isolated.length - 1; i >= 0; i--) {
@@ -320,11 +342,17 @@
     if (TAB !== 'stories') return;
     if (location.pathname !== '/') {
       // Instagram's story viewer is open: show the page as it is.
-      if (/^\/stories\//.test(location.pathname)) wasOnStory = true;
+      if (/^\/stories\//.test(location.pathname)) { wasOnStory = true; noteViewed(location.pathname); }
       if (isolated.length) restoreStrip();
       return;
     }
-    if (wasOnStory) { wasOnStory = false; kindsFor = -1; kindsRetry = 0; lookupKinds(); }
+    if (wasOnStory) {
+      wasOnStory = false; kindsFor = -1; kindsRetry = 0; lookupKinds();
+      // Ask again once Instagram has had time to send its batched "seen" marks.
+      [5000, 15000].forEach(function (ms) {
+        setTimeout(function () { if (location.pathname === '/') { kindsFor = -1; kindsRetry = 0; lookupKinds(); } }, ms);
+      });
+    }
     var first = document.querySelector('[role="button"][aria-label^="Story by "]');
     if (!first) return;
     // The row: the outermost full-width box around the first story that is no taller than the
@@ -549,7 +577,7 @@
     if (!tray.length) return;
     kindsBusy = true;
     try {
-      var out = {}, info = {};
+      var out = {}, info = {}, newest = {};
       for (var i = 0; i < tray.length; i += 20) {
         var d = await gqlRequest('PolarisStoriesV3ReelPageStandaloneQuery', '39989351314045574', {
           reel_ids_arr: tray.slice(i, i + 20).map(function (r) { return String(r.id); }), is_highlight: false, media_id: null,
@@ -558,6 +586,8 @@
           var t = tray.filter(function (x) { return String(x.id) === String(r.id); })[0] || {};
           var name = (r.user && r.user.username) || ((t.user || {}).username) || '';
           if (name) { out[name] = kindOf(r); info[name] = shareSummary(r, t); }
+          var top = (r.items || []).reduce(function (a, x) { return !a || (x.taken_at || 0) >= (a.taken_at || 0) ? x : a; }, null);
+          if (name && top) newest[name] = String(top.pk || String(top.id || '').split('_')[0]);
           // Fresh seen times for the counter (the row's list is only as new as the page).
           if (t && t.id) {
             if (r.seen) t.seen = Math.max(t.seen || 0, r.seen);
@@ -568,6 +598,13 @@
       }
       storyKinds = out;
       saveKinds();
+      newestId = newest;
+      // Keep only people still in the row.
+      Object.keys(viewedIds).forEach(function (n) { if (!newest[n]) delete viewedIds[n]; });
+      try {
+        localStorage.setItem('following.newestId', JSON.stringify(newestId));
+        localStorage.setItem('following.viewedIds', JSON.stringify(viewedIds));
+      } catch (e) {}
       shareInfo = info;
       buildGroups();
       if (stripBox) reportStripHeight(stripBox);
@@ -907,6 +944,7 @@
           enterStack(stackOf(decodeURIComponent(sv[1])));
           return r;
         }
+        noteViewed(location.pathname);
         return r;
       };
     });
@@ -1042,6 +1080,7 @@
       total++;
       var all = storySeen.hasOwnProperty(u.username) ? storySeen[u.username] : !!(r.seen && r.seen >= r.latest_reel_media);
       var stack = stackOf(u.username);
+      if (all === false && openedNewest(u.username)) all = true;
       if (all || watchedAll.indexOf(u.username) !== -1 || (stack && (groupSeen[stack.code] || []).indexOf(u.username) !== -1)) seenN++;
     });
     var c = document.getElementById('fl-story-count');
