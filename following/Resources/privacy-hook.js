@@ -142,7 +142,10 @@
     if (likeKind && p.get('doc_id')) {
       var hs = headersObject(headers);
       delete hs['x-csrftoken']; delete hs['x-fb-lsd']; delete hs['x-fb-entry-nonce'];
-      try { localStorage.setItem('following.likeTpl.' + likeKind, JSON.stringify({ name: fname, doc: p.get('doc_id'), url: String(url), headers: hs, caller: p.get('fb_api_caller_class') || 'RelayModern' })); } catch (e) {}
+      // Its other variables too (all but the post itself): Instagram refuses it without them.
+      var extra = {};
+      for (var vk in (vars || {})) if (vk !== 'input') extra[vk] = vars[vk];
+      try { localStorage.setItem('following.likeTpl.' + likeKind, JSON.stringify({ vars: extra, name: fname, doc: p.get('doc_id'), url: String(url), headers: hs, caller: p.get('fb_api_caller_class') || 'RelayModern' })); } catch (e) {}
     }
     // Instagram's profile request (follower count and bio): kept the same way, so the Home feeds
     // can look up the accounts in them (extras.js, section 7).

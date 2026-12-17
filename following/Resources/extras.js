@@ -1489,14 +1489,27 @@
 
   // Like or unlike with the same request Instagram's own heart sends (a GraphQL mutation).
   // Its id and headers are learned from Instagram's own like button (privacy-hook.js, part 4);
-  // the values below were current in November 2026 and are only used until then.
+  // the values below were current in December 2026 and are only used until then. Better still is
+  // the copy in the page's own code, when it's loaded (liveRequest).
   var LIKE_DEFAULTS = {
-    like: { name: 'usePolarisLikeMediaXIGLikeMutation', doc: '27182485238052618', url: '/api/graphql',
+    like: { name: 'usePolarisLikeMediaXIGLikeMutation', doc: '29239450962377927', url: '/api/graphql',
       headers: { 'x-ig-app-id': '1217981644879628', 'x-asbd-id': '359341' }, caller: 'RelayModern' },
-    unlike: { name: 'usePolarisLikeMediaXIGUnlikeMutation', doc: '27345296031770102', url: '/api/graphql',
+    unlike: { name: 'usePolarisLikeMediaXIGUnlikeMutation', doc: '29985658267787028', url: '/api/graphql',
       headers: { 'x-ig-app-id': '1217981644879628', 'x-asbd-id': '359341' }, caller: 'RelayModern' }
   };
   var likeSeq = 100;
+
+  // A request as Instagram's page has it right now: its id and the variables it takes. Instagram
+  // adds required variables along with a new id (include_hidden_likes_string_variant, December
+  // 2026), and refuses the request without them. Null when that code isn't loaded.
+  function liveRequest(name) {
+    try {
+      var q = window.require(name + '.graphql');
+      var id = q && q.params && q.params.id;
+      if (!/^\d+$/.test(String(id || ''))) return null;
+      return { doc: String(id), args: (q.operation && q.operation.argumentDefinitions) || [] };
+    } catch (e) { return null; }
+  }
 
   function likeRequest(kind, m) {
     var tpl = LIKE_DEFAULTS[kind];
@@ -1511,9 +1524,18 @@
     if (kind === 'like') input.container_module = 'feed_timeline';
     params.set('fb_api_caller_class', tpl.caller || 'RelayModern');
     params.set('fb_api_req_friendly_name', tpl.name);
-    params.set('variables', JSON.stringify({ input: input }));
+    var live = liveRequest(tpl.name);
+    // Everything besides the post itself: what Instagram's own button sent (learned), and false
+    // for any other yes/no switch the current request asks for.
+    var vars = { include_hidden_likes_string_variant: false };
+    for (var x in (tpl.vars || {})) vars[x] = tpl.vars[x];
+    ((live && live.args) || []).forEach(function (a) {
+      if (a && a.name && a.name !== 'input' && !(a.name in vars)) vars[a.name] = a.defaultValue == null ? false : a.defaultValue;
+    });
+    vars.input = input;
+    params.set('variables', JSON.stringify(vars));
     params.set('server_timestamps', 'true');
-    params.set('doc_id', tpl.doc);
+    params.set('doc_id', live ? live.doc : tpl.doc);
     var headers = {};
     for (var h in tpl.headers) headers[h] = tpl.headers[h];
     headers['content-type'] = 'application/x-www-form-urlencoded';
