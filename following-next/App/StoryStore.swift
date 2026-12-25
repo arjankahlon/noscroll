@@ -1,0 +1,280 @@
+import SwiftUI
+
+/// The story row, what's been watched, and the stories saved for offline.
+@MainActor
+final class StoryStore: ObservableObject {
+    static let shared = StoryStore()
+    @Published private(set) var row = StoryRow()
+    @Published private(set) var loaded = false
+    /// "Finding stories…", before the download starts.
+    @Published private(set) var finding = false
+    @Published private(set) var problem: String?
+    @Published private(set) var libraryTick = 0
+    let library = OfflineLibrary(folder: Places.file("OfflineStories"))
+
+    private(set) var people: [StoryPerson] = []
+    private var reels: [String: Reel] = [:]
+    private var gettingReels = false
+    /// Stories watched here: pk to when they were posted. Two days is longer than any story lasts.
+    private var watched: [String: Int]
+    private var opened: [String: [String]]
+    @Published private(set) var quiet: Set<String>
+    private struct SavedRow: Codable { let people: [StoryPerson]; let reels: [Reel]; let at: Date }
+    private let rowFile = JSONFile<SavedRow>(Places.file("story-row.json"))
+    private let watchedFile = JSONFile<[String: Int]>(Places.file("watched.json"))
+    private let openedFile = JSONFile<[String: [String]]>(Places.file("stacks-opened.json"))
+    private let quietFile = JSONFile<Set<String>>(Places.file("not-reported.json"))
+    private(set) var viewing = false
+
+    private init() {
+        let old = Int(Date().timeIntervalSince1970) - 2 * 86400
+        watched = (watchedFile.read() ?? [:]).filter { $0.value > old }
+        opened = openedFile.read() ?? [:]
+        quiet = quietFile.read() ?? []
+        // The row as it was, until Instagram answers (or for as long as there's no signal).
+        if let r = rowFile.read(), r.at.timeIntervalSinceNow > -86400 {
+            people = r.people.filter { $0.latest > Int(Date().timeIntervalSince1970) - 86400 }
+            reels = Dictionary(r.reels.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        library.changed = { [weak self] in self?.libraryTick += 1; self?.rebuild() }
+        library.dropExpired()
+        rebuild()
+    }
+
+    // MARK: The row
+
+    private var facts: RowFacts {
+        var f = RowFacts()
+        f.row = people; f.reels = reels; f.me = Instagram.shared.me; f.offline = Signal.shared.offline
+        f.watched = Set(watched.keys)
+        if AppSettings.shared.isOn("offlineStories") {
+            f.saved = library.people.map { p in (p.user.username, p.stories.allSatisfy { isWatched($0.item.pk) }) }
+            f.downloading = library.downloading || finding
+            f.planned = library.planned
+        }
+        f.stacksOn = AppSettings.shared.isOn("sharedPosts")
+        f.openedStacks = opened
+        #if DEBUG
+        if let n = UserDefaults.standard.object(forKey: "debug.stackSize") as? Int { f.stackSize = n }
+        #endif
+        return f
+    }
+    func rebuild() { let r = facts.build(); if r != row { row = r } }
+    var counter: String { row.total > 0 ? "\(row.seen)/\(row.total) stories seen" : "" }
+
+    func refresh() async {
+        do {
+            let o = try await Instagram.shared.get("/api/v1/feed/reels_tray/")
+            guard let r = StoryPerson.row(o) else { return }
+            people = r
+            let ids = Set(r.map(\.id))
+            reels = reels.filter { ids.contains($0.key) }
+            loaded = true
+            // Seen on another phone: those copies aren't needed.
+            library.seenElsewhere(Dictionary(r.map { ($0.id, $0.seen) }, uniquingKeysWith: max), waiting: unsent)
+            rebuild()
+            keep()
+        } catch { if !people.isEmpty { loaded = true }; rebuild() }
+    }
+    private func keep() { rowFile.write(SavedRow(people: people, reels: Array(reels.values), at: Date())) }
+
+    /// Everyone's stories (what the marks, the reposts and the viewer need), 20 people at a time.
+    /// Asking doesn't tell Instagram you watched anything.
+    func fillReels() async {
+        guard !gettingReels else { return }
+        gettingReels = true
+        defer { gettingReels = false }
+        while true {
+            let need = people.filter { p in reels[p.id].map { ($0.items.last?.takenAt ?? 0) < p.latest } ?? true }.prefix(20).map(\.id)
+            if need.isEmpty { break }
+            guard await getReels(Array(need)) else { break }
+        }
+        keep()
+        await keepPictures()
+    }
+    /// Every picture in the row, also for people whose stories aren't saved, so the row looks the same
+    /// with no signal. On a weak signal only once you've asked for offline stories.
+    private func keepPictures() async {
+        guard !Signal.shared.offline, !Signal.shared.gentle || finding || savedCount > 0 || !library.todo.isEmpty else { return }
+        var all = people.map(\.user.picURL)
+        for r in row.items { if case .stack(let g) = r.kind { all.append(Self.cover(g).item.imageURL) } }
+        await Pictures.shared.keep(all.compactMap { URL(string: $0) })
+    }
+    /// The copy whose picture stands for a reposted post.
+    static func cover(_ g: Stack) -> Stack.Member {
+        g.members.first { $0.username == PlainCopies.shared.name(g.code) } ?? g.members.first { $0.item.extras.isEmpty && !$0.item.isVideo } ?? g.members[0]
+    }
+    @discardableResult
+    private func getReels(_ ids: [String]) async -> Bool {
+        guard let o = try? await Instagram.shared.ask(.reels, ["reel_ids_arr": ids, "is_highlight": false, "media_id": NSNull()]),
+              let list = await Self.read(o) else { return false }
+        for r in list {
+            reels[r.id] = r
+            if let i = people.firstIndex(where: { $0.id == r.id }) {
+                people[i].seen = max(people[i].seen, r.seen)
+                people[i].latest = r.items.last?.takenAt ?? people[i].latest
+            }
+        }
+        // Someone who took theirs down since: nothing to show, and not asked for again.
+        for id in ids where !list.contains(where: { $0.id == id && !$0.items.isEmpty }) { people.removeAll { $0.id == id } }
+        rebuild()
+        return true
+    }
+    nonisolated private static func read(_ o: Obj) async -> [Reel]? { Reel.list(o) }
+    func drop(_ userId: String) { people.removeAll { $0.user.id == userId }; rebuild(); keep() }
+
+    // MARK: Watching
+
+    func isWatched(_ pk: String) -> Bool { watched[pk] != nil }
+    private var unsent: Set<String> {
+        Set(Actions.shared.box.entries.compactMap { if case let .storySeen(_, pk, _, _, _) = $0.action { return pk } else { return nil } })
+    }
+
+    #if DEBUG
+    /// Opened by a test command, not by you: nothing is marked as seen until the viewer closes.
+    var testing = false
+    #endif
+    func didWatch(_ i: StoryItem, _ p: StorySession.Person) {
+        #if DEBUG
+        if testing { return }
+        #endif
+        let first = watched[i.pk] == nil
+        if first { watched[i.pk] = i.takenAt; watchedFile.write(watched) }
+        guard first, !quiet.contains(i.pk) else { return }
+        // Already seen by Instagram's count: nothing to tell.
+        if let r = people.first(where: { $0.id == p.id }), i.takenAt <= r.seen { return }
+        tell(i, p)
+        rebuild()
+    }
+    func bringOver(_ o: [String: Obj]) {
+        let now = Int(Date().timeIntervalSince1970)
+        for v in (o["viewedIds"] ?? [:]).values { for pk in v as? [String] ?? [] where watched[pk] == nil { watched[pk] = now } }
+        watchedFile.write(watched)
+        rebuild()
+    }
+    private func tell(_ i: StoryItem, _ p: StorySession.Person) {
+        Actions.shared.add(.storySeen(reelId: p.id, pk: i.pk, ownerId: p.user.id, takenAt: i.takenAt, seenAt: Int(Date().timeIntervalSince1970)))
+    }
+    /// The eye: don't tell Instagram about this view (or do, after all). False if it's already been told.
+    func toggleQuiet(_ i: StoryItem, _ p: StorySession.Person) {
+        if quiet.remove(i.pk) != nil { tell(i, p) } else { quiet.insert(i.pk); Actions.shared.box.cancel(slot: "seen " + i.pk) }
+        quietFile.write(quiet)
+    }
+    func finished(_ a: Action) { if case let .storySeen(_, pk, _, _, _) = a { library.forget([pk]) } }
+
+    func isLiked(_ i: StoryItem) -> Bool { likes[i.pk] ?? i.liked }
+    @Published private var likes: [String: Bool] = [:]
+    func setLike(_ i: StoryItem, _ on: Bool) {
+        likes[i.pk] = on
+        if on { Haptic.like() }
+        Actions.shared.add(.storyLike(pk: i.pk, liked: on))
+    }
+    func likeRefused(_ pk: String, _ on: Bool) { likes[pk] = !on; Actions.shared.say("Instagram didn't accept that like") }
+
+    /// A sitting that starts with someone in the row. Offline (or for someone saved): the saved ones.
+    func session(from id: String, in items: [RowItem]) -> StorySession? {
+        let seen = Set(watched.keys)
+        let off = Signal.shared.offline
+        let savedNames = Set(library.people.map(\.user.username))
+        let start = items.first { $0.id == id }
+        let startSaved = start?.saved ?? false
+        var list: [StorySession.Person] = []
+        var on = false
+        for r in items {
+            if r.id == id { on = true }
+            guard on else { continue }
+            // Up to the next stack, which has its own viewer.
+            guard case .person(let p) = r.kind else { break }
+            let isSaved = savedNames.contains(p.user.username)
+            if off || startSaved { guard isSaved else { continue } }
+            // Started on someone unseen: only unseen people follow, as in Instagram.
+            else if r.id != id, start?.unseen == true, !r.unseen { continue }
+            if off || startSaved, isSaved, let s = library.person(p.user.username) {
+                list.append(.init(id: s.id, user: s.user, items: s.stories.map(\.item)))
+            } else {
+                list.append(.init(id: p.id, user: p.user, items: reels[p.id].flatMap { ($0.items.last?.takenAt ?? 0) >= p.latest ? $0.items : nil }))
+            }
+        }
+        guard !list.isEmpty else { return nil }
+        // Seen in Instagram's own app counts for where to start.
+        var known = seen
+        for p in list { if let r = people.first(where: { $0.id == p.id }) { for i in p.items ?? [] where i.takenAt <= r.seen { known.insert(i.pk) } } }
+        return StorySession(people: list, start: list.first?.id, watched: known)
+    }
+    func reel(_ id: String) async -> (items: [StoryItem], seen: Set<String>)? {
+        if reels[id] == nil || (reels[id]?.items.last?.takenAt ?? 0) < (people.first { $0.id == id }?.latest ?? 0) { guard await getReels([id]) else { return nil } }
+        guard let r = reels[id] else { return ([], []) }
+        let upTo = max(r.seen, people.first { $0.id == id }?.seen ?? 0)
+        return (r.items, Set(r.items.filter { $0.takenAt <= upTo || isWatched($0.pk) }.map(\.pk)))
+    }
+    func openedStack(_ s: Stack) { opened[s.code] = s.members.map(\.username); openedFile.write(opened) }
+
+    func viewerOpened() { guard !viewing else { return }; viewing = true; library.viewerOpened() }
+    func viewerClosed() {
+        viewing = false
+        #if DEBUG
+        testing = false
+        #endif
+        library.viewerClosed(waiting: unsent)
+        tidy()
+        rebuild()
+    }
+    /// Online: stories watched without telling Instagram go too.
+    func tidy() {
+        guard !Signal.shared.offline, !quiet.isEmpty else { return }
+        library.forget(quiet)
+        if !viewing { quiet = []; quietFile.write(quiet) }
+    }
+
+    // MARK: Load offline stories
+
+    var savedCount: Int { library.people.count }
+
+    func buttonTapped() -> String? {
+        if Signal.shared.offline { return row.items.first { $0.saved }?.id }
+        if finding || library.downloading { return nil }
+        if savedCount > 0 { library.clear(except: unsent); return nil }
+        Task { await saveStories() }
+        return nil
+    }
+    private func saveStories() async {
+        finding = true; problem = nil; rebuild()
+        await refresh()
+        while gettingReels { try? await Task.sleep(nanoseconds: 200_000_000) }
+        await fillReels()
+        let list = facts.toSave()
+        finding = false
+        if people.isEmpty || (list.isEmpty && Signal.shared.offline) { return fail("Couldn't load stories") }
+        if list.isEmpty { return fail("No new photo stories") }
+        library.plan(list)
+        await resume()
+    }
+    private func fail(_ s: String) {
+        problem = s; rebuild()
+        Task { try? await Task.sleep(nanoseconds: 4_000_000_000); if problem == s { problem = nil } }
+    }
+    func resume() async {
+        guard AppSettings.shared.isOn("offlineStories"), !Signal.shared.offline else { return }
+        Task { await keepPictures() }
+        await library.run { address in
+            guard let u = URL(string: address) else { return .gone }
+            var r = URLRequest(url: u); r.timeoutInterval = 20
+            guard let (d, a) = try? await URLSession.shared.data(for: r) else {
+                await Signal.shared.gotNothing()
+                return .noSignal
+            }
+            return (a as? HTTPURLResponse)?.statusCode == 200 && !d.isEmpty ? .data(d) : .gone
+        }
+    }
+    func settingsChanged() { if !AppSettings.shared.isOn("offlineStories"), savedCount > 0 || !library.todo.isEmpty { library.clear(except: unsent) }; rebuild() }
+
+    /// Swiped away in the app switcher: saved stories go, except views Instagram hasn't heard of.
+    func quitting() { library.clear(except: unsent); library.saveNow() }
+    func signalChanged() {
+        rebuild()
+        guard !Signal.shared.offline else { return }
+        tidy()
+        Task { await resume() }
+        if !loaded { Task { await refresh(); await fillReels() } }
+    }
+}

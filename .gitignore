@@ -22,3 +22,6 @@ following/Info.plist
 following/build/
 following/out/
 following/dist/
+following-next/Following.xcodeproj/
+following-next/Info.plist
+following-next/out/
