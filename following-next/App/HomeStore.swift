@@ -187,9 +187,13 @@ final class HomeStore: ObservableObject {
     func unmute(_ id: String) async -> Bool {
         (try? await Instagram.shared.post("/api/v1/friendships/unmute_posts_or_story_from_follow/", ["target_posts_author_id": id, "target_reel_author_id": id])) != nil
     }
+    /// Someone's number, from their profile page. nil: there's no such profile.
+    func idOf(_ username: String) async throws -> String? {
+        let html = try await Instagram.shared.page("/" + (username.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "._"))) ?? "") + "/")
+        return Instagram.match(#""page_id":"profilePage_(\d+)""#, html) ?? Instagram.match(#""profile_id":"(\d+)""#, html)
+    }
     func mute(username: String, posts: Bool, story: Bool) async -> Bool {
-        guard let html = try? await Instagram.shared.page("/" + (username.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "._"))) ?? "") + "/"),
-              let id = Instagram.match(#""page_id":"profilePage_(\d+)""#, html) ?? Instagram.match(#""profile_id":"(\d+)""#, html) else { return false }
+        guard let id = try? await idOf(username) else { return false }
         return await mute(Account(id: id, username: username), posts: posts, story: story)
     }
     func unfollow(_ u: Account) async -> Bool {

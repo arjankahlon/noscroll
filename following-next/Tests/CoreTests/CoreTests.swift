@@ -52,6 +52,11 @@ final class StorySessionTests: XCTestCase {
         XCTAssertEqual(s.back(), .moved)
         XCTAssertEqual(s.back(), .beforeStart)
     }
+    func testOpensAtOneStory() {
+        var s = StorySession(people: [.init(id: "a", user: Account(id: "1", username: "a"), items: [story("1", 1), story("2", 2), story("3", 3)])], start: "a")
+        s.go(to: "3"); XCTAssertEqual(s.item?.pk, "3")
+        s.go(to: "gone"); XCTAssertEqual(s.item?.pk, "3")
+    }
     func testTurnChangesWithEveryMove() {
         var s = session(); let t = s.turn
         _ = s.next(); XCTAssertNotEqual(s.turn, t)
@@ -186,6 +191,21 @@ final class RowTests: XCTestCase {
         XCTAssertEqual(f.build().seen, 2)
         XCTAssertFalse(f.build().items.last!.unseen)
     }
+    func testHiddenStoryStaysUnseenWhateverInstagramSays() {
+        // c watched both, the first with the eye off; Instagram then counts everything up to the newest as seen.
+        var f = facts(); f.watched = ["3", "4"]; f.hidden = ["3"]
+        f.row[2] = person("c", seen: 10)
+        XCTAssertTrue(f.build().items.first { $0.id == "rc" }!.unseen)
+        XCTAssertEqual(f.build().seen, 1)
+        // Also while it's saved for offline, and it isn't saved a second time.
+        f.saved = [("c", true)]
+        XCTAssertTrue(f.build().items.first { $0.id == "rc" }!.unseen)
+        f.saved = []; f.hidden = ["4"]
+        XCTAssertTrue(f.toSave().isEmpty)
+        // Eye back on: seen again.
+        f.hidden = []
+        XCTAssertFalse(f.build().items.first { $0.id == "rc" }!.unseen)
+    }
     func testMarksAndRed() {
         var f = facts(); f.saved = [("c", false)]
         let r = f.build()
@@ -288,6 +308,19 @@ final class TextTests: XCTestCase {
         XCTAssertNil(b[.like].variables["count"]); XCTAssertNil(b[.like].variables["input"])
         XCTAssertFalse(b.learn("Other", doc: "1", url: nil, variables: nil))
     }
+    @MainActor func testCancelOnlyWhatIsStillWaiting() async {
+        let b = Outbox(file: temp())
+        let a = Action.storySeen(reelId: "1", pk: "9", ownerId: "1", takenAt: 1, seenAt: 2)
+        XCTAssertFalse(b.cancel(slot: a.slot))
+        b.add(a)
+        XCTAssertTrue(b.waiting(a.slot)); XCTAssertTrue(b.cancel(slot: a.slot)); XCTAssertFalse(b.waiting(a.slot))
+        // Being sent this moment: too late.
+        b.add(a)
+        var early: Bool?
+        b.send = { x in early = await MainActor.run { b.waiting(x.slot) || b.cancel(slot: x.slot) }; return .sent }
+        await b.flush()
+        XCTAssertEqual(early, false); XCTAssertTrue(b.isEmpty)
+    }
     func testTagsOnStories() {
         func tag(_ n: String, _ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Obj {
             ["x": x, "y": y, "width": w, "height": h, "rotation": 0.0, "bloks_sticker": ["sticker_data": ["ig_mention": ["username": n]]]]
@@ -309,5 +342,23 @@ final class TextTests: XCTestCase {
         XCTAssertTrue(c.gotNothing()); c.checked(false); XCTAssertTrue(c.offline)
         c.answered(after: 1); XCTAssertFalse(c.offline)
         c.path(false); XCTAssertTrue(c.offline)
+    }
+
+    func testAboutThisAccount() throws {
+        func text(_ t: String, _ size: String, _ weight: String = "normal") -> Obj { ["T": ["a": t, "b": size, "c": weight, "d": ["C": ["x": "#FF000000"]]] as Obj] }
+        func answer(shares: Bool, _ rows: [Any]) -> Obj {
+            ["payload": ["layout": ["bloks_payload": ["data": [["id": "v1", "type": "gs", "data": ["key": "k", "initial": shares] as Obj] as Obj],
+                                                      "tree": ["F": ["kids": [["F": ["kids": [text("made.up", "16sp", "bold")]]] as Obj, ["F": ["kids": rows]] as Obj]]] as Obj] as Obj]]]
+        }
+        let country: Obj = ["T": ["b": "14sp", "c": "normal", "e": ["a", "\t(e2a (dnt \"v1\") \"Norway\" \"Not shared\")"]] as Obj]
+        let rows: [Any] = [["F": ["kids": [text("Date joined", "16sp"), text("May 2015", "14sp")]]] as Obj,
+                           ["F": ["kids": [text("Account based in", "16sp"), country]]] as Obj,
+                           ["F": ["kids": [text("Verified", "16sp")]]] as Obj,
+                           ["F": ["kids": [text("A long explanation.", "12sp")]]] as Obj]
+        XCTAssertEqual(AboutAccount(answer(shares: true, rows))?.lines, [.init(title: "Date joined", value: "May 2015"),
+            .init(title: "Account based in", value: "Norway"), .init(title: "Verified", value: "")])
+        XCTAssertEqual(AboutAccount(answer(shares: false, rows))?.lines[1].value, "Not shared")
+        XCTAssertEqual(AboutAccount(answer(shares: true, []))?.lines, [])
+        XCTAssertNil(AboutAccount(["error": 1]))
     }
 }

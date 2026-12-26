@@ -60,6 +60,8 @@ struct StorySession: Equatable {
     mutating func fail(_ id: String, _ failed: Bool = true) {
         if let i = people.firstIndex(where: { $0.id == id }), people[i].items == nil { people[i].failed = failed }
     }
+    /// Opened from a link to one story.
+    mutating func go(to pk: String) { if let i = person?.items?.firstIndex(where: { $0.pk == pk }), i != index { index = i; turn += 1 } }
     mutating func didWatch(_ pk: String) { watched.insert(pk) }
 
     mutating func next() -> Move {

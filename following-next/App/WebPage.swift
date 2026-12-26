@@ -116,6 +116,13 @@ final class WebPage: NSObject, ObservableObject {
     }
     /// A light page, so that Instagram's own code is loaded and waiting (Nav.spare).
     func warm() { open(URL(string: "https://www.instagram.com/accounts/edit/")!) }
+    /// Where the page's video should go on from, and whether at 2×. Used once, when the page is there.
+    var resume: (at: Double, fast: Bool)?
+    private func goOn() {
+        guard let r = resume else { return }
+        resume = nil
+        web.evaluateJavaScript("window.__flResume && window.__flResume(\(r.at), \(r.fast)); 0")
+    }
     private var switching = false
     /// From a warm page: Instagram's code draws the new one in place, in about a sixth of the time a page
     /// takes to load. If nothing new is there soon, it's loaded the usual way.
@@ -170,7 +177,7 @@ final class WebPage: NSObject, ObservableObject {
         guard state != .failed, !switching else { return }
         let has = (try? await web.evaluateJavaScript(Self.drawn)) as? Bool ?? false
         guard !switching else { return }
-        if has { emptySince = nil; if state == .loading { state = .ready; Instagram.shared.log("PAGE READY \(Int(Date().timeIntervalSince(since) * 1000)) ms \(web.url?.path ?? "")") }; return }
+        if has { emptySince = nil; if state == .loading { state = .ready; Instagram.shared.log("PAGE READY \(Int(Date().timeIntervalSince(since) * 1000)) ms \(web.url?.path ?? "")"); goOn() }; return }
         if state == .ready {
             // It went blank after it was there.
             if let e = emptySince { if Date().timeIntervalSince(e) > 5 { begin() } } else { emptySince = Date() }
@@ -209,12 +216,29 @@ final class WebPage: NSObject, ObservableObject {
             let on = m.bool("muted") ?? false
             AppSettings.shared.setMuted(id: id, username: n, muted: on)
             if on { HomeStore.shared.drop(id); StoryStore.shared.drop(id) }
+        case "story":
+            // A ring or a story link. Your own opens in Instagram's viewer, which has the list of viewers.
+            guard let n = m.str("username"), !n.isEmpty else { return }
+            if n == Me.shared.username { if let u = URL(string: "https://www.instagram.com/stories/\(n)/") { open(u) } }
+            else { Nav.shared.openStory(n, pk: m.str("pk").flatMap { $0.isEmpty ? nil : $0 }) }
         case "back": if !goBack() { if kind == .over { Nav.shared.closePage() } else if case .tab(let t) = kind { open(t.start) } }
         case "close": if kind == .over { Nav.shared.closePage() }
         case "ownProfile": if !Me.shared.username.isEmpty { open(Tab.profile.start) }
         case "profileReady": keepProfilePicture()
+        case "rings": showRings()
         case "log": Instagram.shared.log(m.str("text") ?? "")
         default: break
+        }
+    }
+
+    /// Rings on the page follow what was watched here (and what was left unseen).
+    func showRings() {
+        guard state == .ready else { return }
+        Task {
+            guard let names = try? await web.evaluateJavaScript("window.__flRingNames ? window.__flRingNames() : []") as? [String] else { return }
+            var how: [String: Bool] = [:]
+            for n in names { if let r = StoryStore.shared.ring(n) { how[n] = r } }
+            if !how.isEmpty { _ = try? await web.evaluateJavaScript("window.__flRings(\(JSONText.string(how))); 0") }
         }
     }
 

@@ -13,9 +13,59 @@ struct ViewerHost: View {
             case .stack(let g): StackViewer(group: g).id(g.id)
             case nil: EmptyView()
             }
-            if nav.viewer != nil, let p = nav.page { OverPage(page: p).transition(.move(edge: .trailing)).zIndex(2) }
+            if nav.viewer != nil { Overs().zIndex(2) }
         }
         .onAppear { last = nav.viewer }
+    }
+}
+
+/// The pages, and the stories opened from them, on top of the tabs or of the viewer.
+struct Overs: View {
+    @ObservedObject private var nav = Nav.shared
+    var body: some View {
+        ZStack {
+            ForEach(nav.over) { o in
+                switch o {
+                case .page(let p): OverPage(page: p).transition(.move(edge: .trailing))
+                case .story(let g): GuestScreen(guest: g).transition(.move(edge: .bottom))
+                }
+            }
+        }
+    }
+}
+
+/// Someone's story opened from a page, looked up first.
+@MainActor
+final class GuestStory: ObservableObject {
+    let name: String
+    private let pk: String?
+    @Published private(set) var session: StorySession?
+    @Published private(set) var problem: String?
+    init(_ name: String, _ pk: String?) { self.name = name; self.pk = pk; load() }
+    func load() {
+        problem = nil
+        Task {
+            do { session = try await StoryStore.shared.guest(name, pk: pk) }
+            catch StoryStore.GuestError.gone { problem = "This story isn't available any more" }
+            catch { problem = Signal.shared.offline ? "No connection" : "Couldn't load this story" }
+        }
+    }
+}
+
+private struct GuestScreen: View {
+    @ObservedObject var guest: GuestStory
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let s = guest.session { StoryViewer(start: s, guest: guest) }
+            else {
+                VStack(spacing: 12) {
+                    if let p = guest.problem { Text(p); Button("Try again") { guest.load() }.buttonStyle(.bordered) } else { ProgressView().tint(.white).controlSize(.large) }
+                }.foregroundStyle(.white)
+                Button { Nav.shared.closeStory(guest) } label: { Image(systemName: "xmark").font(.system(size: 20, weight: .semibold)).foregroundStyle(.white).frame(width: 40, height: 40) }
+                    .buttonStyle(.plain).accessibilityLabel("Close").padding(.trailing, 10).padding(.top, 20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            }
+        }
     }
 }
 
@@ -67,17 +117,22 @@ struct StoryViewer: View {
     @State private var drag: CGFloat = 0
     @State private var text = ""
     @State private var note: String?
+    @State private var noteEnds: Task<Void, Never>?
     @State private var shown = -1          // the turn whose picture is up
     @State private var menu = false
     @State private var frozen = false      // held: stays put until you move on or press play
     @State private var asking = false
     @FocusState private var typing: Bool
     @Environment(\.scenePhase) private var phase
-    /// Saved stories (no signal, or tapped while saved): they have the eye button.
+    /// Saved stories (no signal, or tapped while saved).
     private let saved: Bool
     private let unseenOnly: Bool
 
-    init(start: StorySession) {
+    /// Opened from a page rather than the row: just this person.
+    private let guest: GuestStory?
+
+    init(start: StorySession, guest: GuestStory? = nil) {
+        self.guest = guest
         _s = State(initialValue: start)
         let first = start.people.first?.user.username ?? ""
         let row = StoryStore.shared.row.items.first { if case .person(let p) = $0.kind { return p.user.username == first }; return false }
@@ -85,7 +140,8 @@ struct StoryViewer: View {
         unseenOnly = !(row?.saved ?? false) && (row?.unseen ?? false)
     }
 
-    private var held: Bool { pressed != nil || frozen || typing || menu || asking || nav.page != nil || phase != .active }
+    private var covered: Bool { guest.map { nav.over.last?.id != ObjectIdentifier($0) } ?? !nav.over.isEmpty }
+    private var held: Bool { pressed != nil || frozen || typing || menu || asking || covered || phase != .active }
 
     var body: some View {
         GeometryReader { geo in
@@ -96,6 +152,7 @@ struct StoryViewer: View {
                 touch(geo.size)
                 VStack(spacing: 0) {
                     header.padding(.horizontal, 10).padding(.top, 6)
+                    if let i = s.item, i.isShare, i.isVideo { SpeedPill(fast: $video.fast).frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 14).padding(.top, 44) }   // clear of the time a shared reel shows in its corner
                     if let note { Toast(text: note).frame(maxWidth: .infinity, alignment: .trailing).padding(10).transition(.opacity) }
                     Spacer()
                     if s.item != nil { chips; bottom }
@@ -103,7 +160,7 @@ struct StoryViewer: View {
             }
             .offset(y: max(0, drag))
         }
-        .statusBarHidden(nav.page == nil)
+        .statusBarHidden(!covered)
         .onAppear { clock.done = { t in if t == s.turn { forward() } }; arrived() }
         .onDisappear { clock.stop(); video.show(nil) }
         .onChange(of: s.turn) { _, _ in arrived() }
@@ -191,11 +248,18 @@ struct StoryViewer: View {
                 Spacer()
                 if let i = s.item, let p = s.person {
                     if frozen { Button { frozen = false } label: { Image(systemName: "play.fill").font(.system(size: 18)).frame(width: 36, height: 40) }.accessibilityLabel("Play") }
-                    if saved {
-                        let off = store.quiet.contains(i.pk)
-                        Button { store.toggleQuiet(i, p); say(off ? "This view will be sent to Instagram" : "This view won't be sent to Instagram") } label: {
-                            Image(systemName: "eye.slash").font(.system(size: 16, weight: .semibold)).opacity(off ? 1 : 0.4).frame(width: 36, height: 40)
-                        }.accessibilityLabel(off ? "View won't be sent" : "Don't send this view")
+                    let view = store.view(i)
+                    // Grey: they'll see you viewed it. White: they won't. Gone once Instagram knows.
+                    if view != .told {
+                        Button {
+                            switch store.toggleQuiet(i, p) {
+                            case .told: break
+                            case .willTell: say("@\(p.user.username) will see that you viewed this")
+                            case .wontTell: say(hiddenNote(p))
+                            }
+                        } label: {
+                            Image(systemName: "eye.slash").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white.opacity(view == .wontTell ? 1 : 0.5)).frame(width: 36, height: 40).contentShape(Rectangle())
+                        }.accessibilityLabel("Leave unseen").accessibilityValue(view == .wontTell ? "On" : "Off")
                     }
                     if signal.offline, store.library.file(i.pk) != nil { Image(systemName: "icloud.slash").font(.system(size: 15)).opacity(0.8) }
                     if !signal.offline { Button { menu = true } label: { Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).frame(width: 36, height: 40) }.accessibilityLabel("More") }
@@ -260,14 +324,17 @@ struct StoryViewer: View {
         if d > 0 { if s.nextPerson() == .pastEnd { leave(1) } } else if s.previousPerson() == .beforeStart { leave(-1) }
     }
     private func leave(_ d: Int) {
+        if guest != nil { if d > 0 { close() } else { arrived() }; return }
         let id = (d > 0 ? s.people.last : s.people.first)?.id ?? ""
         if !Nav.shared.step(from: id, d, unseenOnly: unseenOnly && d > 0), d < 0 { arrived() }
     }
-    private func close() { Nav.shared.viewer = nil }
+    private func close() { if let guest { nav.closeStory(guest) } else { nav.viewer = nil } }
 
     /// A story just came on screen.
     private func arrived() {
+        store.letGo(except: s.item?.pk)   // the one before
         frozen = false
+        noteEnds?.cancel(); note = nil
         fetch()
         guard let i = s.item, let p = s.person else { video.show(nil); return }
         if i.isVideo { video.restart(); video.show(file(i)) } else { video.show(nil) }
@@ -276,6 +343,8 @@ struct StoryViewer: View {
         s.didWatch(i.pk)
         Instagram.shared.log("story \(p.user.username) \(s.index + 1)/\(p.items?.count ?? 0)\(i.isVideo ? " video" : "")\(saved ? " saved" : "")")
         store.didWatch(i, p)
+        // Hidden earlier and watched again: say that it still is.
+        if store.view(i) == .wontTell { say(hiddenNote(p)) }
         if let u = file(i), !i.isVideo, Pictures.shared.cached(u, UIScreen.main.bounds.height) != nil { shown = s.turn }
         play()
         if !signal.offline { Pictures.shared.prefetch(s.upcoming.filter { !$0.isVideo }.compactMap(file), UIScreen.main.bounds.height) }
@@ -303,9 +372,12 @@ struct StoryViewer: View {
         text = ""; typing = false
         say(signal.offline ? "Reply will send when you're back online" : "Reply sent")
     }
+    private func hiddenNote(_ p: StorySession.Person) -> String { "@\(p.user.username) won't see that you viewed this" }
     private func say(_ t: String) {
         withAnimation { note = t }
-        Task { try? await Task.sleep(nanoseconds: 2_200_000_000); withAnimation { if note == t { note = nil } } }
+        // Its own time, also while the story is held.
+        noteEnds?.cancel()
+        noteEnds = Task { try? await Task.sleep(nanoseconds: 2_200_000_000); if !Task.isCancelled { withAnimation { note = nil } } }
     }
 
     /// A tag or the shared post under your finger.
@@ -317,7 +389,10 @@ struct StoryViewer: View {
     private func open(_ t: StorySpot) {
         switch t.target {
         case .person(let n): nav.open("/\(n)/")
-        case .post(let c): nav.open("/p/\(c)/")
+        // A video goes on from where it is here.
+        case .post(let c):
+            let on = s.item?.isVideo ?? false
+            nav.open("/p/\(c)/", at: on ? video.seconds : nil, fast: on && video.fast)
         }
     }
     /// A link sticker under your finger.
@@ -335,20 +410,25 @@ private struct StoryMenu: View {
     let person: Account; let pk: String?; let say: (String) -> Void
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var about = false
     var body: some View {
+        Group { if about { AboutView(person: person) } else { rows } }
+            .presentationDetents([.height(380)]).presentationDragIndicator(.visible).presentationBackground(Color(.systemBackground))
+    }
+    private var rows: some View {
         VStack(spacing: 0) {
             Text("@" + person.username).font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary).padding(.vertical, 14)
             Toggle("Show tags at bottom of stories", isOn: settings.binding("tagsBelow")).font(.system(size: 16)).padding(.horizontal, 20).padding(.vertical, 8)
             row("Mute account") { mute(posts: true) }
             row("Mute story only") { mute(posts: false) }
+            if !person.id.isEmpty { row("About this account", stay: true) { about = true } }
             row("Open in Instagram's viewer") { Nav.shared.open("/stories/\(person.username)/" + (pk.map { $0 + "/" } ?? "")) }
             row("Cancel") {}
             Spacer(minLength: 0)
         }
-        .presentationDetents([.height(330)]).presentationDragIndicator(.visible).presentationBackground(Color(.systemBackground))
     }
-    private func row(_ t: String, _ go: @escaping () -> Void) -> some View {
-        Button { dismiss(); go() } label: { Text(t).font(.system(size: 16)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 14).contentShape(Rectangle()) }.buttonStyle(.plain)
+    private func row(_ t: String, stay: Bool = false, _ go: @escaping () -> Void) -> some View {
+        Button { if !stay { dismiss() }; go() } label: { Text(t).font(.system(size: 16)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 14).contentShape(Rectangle()) }.buttonStyle(.plain)
     }
     private func mute(posts: Bool) {
         Task { say(await HomeStore.shared.mute(person, posts: posts, story: true) ? "Muted @\(person.username)" : "Couldn't mute. Try again.") }
@@ -360,6 +440,9 @@ private struct StoryMenu: View {
 final class StoryVideo: ObservableObject {
     let player = AVPlayer()
     @Published private(set) var started = false
+    /// Double speed, until the next video.
+    @Published var fast = false { didSet { player.defaultRate = fast ? 2 : 1; if player.timeControlStatus != .paused { player.rate = player.defaultRate } } }
+    var seconds: Double { let t = player.currentTime().seconds; return t.isFinite ? t : 0 }
     private var file: URL?
     private var watch: NSKeyValueObservation?
     init() {
@@ -372,6 +455,7 @@ final class StoryVideo: ObservableObject {
         guard url != file else { return }
         file = url; started = false
         player.pause()
+        fast = false
         player.replaceCurrentItem(with: url.map { AVPlayerItem(url: $0) })
     }
     /// The same story again: from the start.

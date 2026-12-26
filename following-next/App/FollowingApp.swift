@@ -42,7 +42,14 @@ final class Nav: ObservableObject {
     }
     @Published var tab: Tab = .home
     @Published var viewer: Viewer?
-    @Published private(set) var page: WebPage?
+    /// On top of the tabs, or of the viewer: pages, and stories opened from pages, in the order they
+    /// were opened. Each waits under the next, so going back lands where you were.
+    enum Over: Identifiable {
+        case page(WebPage), story(GuestStory)
+        var id: ObjectIdentifier { switch self { case .page(let p): return ObjectIdentifier(p); case .story(let g): return ObjectIdentifier(g) } }
+    }
+    @Published private(set) var over: [Over] = []
+    var page: WebPage? { if case .page(let p)? = over.last { return p }; return nil }
     /// Goes up when Home should go back to the top.
     @Published var toTop = 0
     @Published var badge = 0
@@ -62,22 +69,42 @@ final class Nav: ObservableObject {
 
     /// A post, profile or comments, full screen over the tabs, or over the story you opened it from
     /// (which waits underneath).
-    func open(_ path: String) {
+    /// at, fast: where a video is, and whether it's at 2×, to go on from there on the page.
+    func open(_ path: String, at: Double? = nil, fast: Bool = false) {
         guard let u = URL(string: "https://www.instagram.com" + path) else { return }
         // Instagram's story pages always load in full: the rest can use the page that's waiting.
         let p = spare ?? WebPage(.over)
         spare = nil
+        p.resume = at.map { ($0, fast) }
         if path.hasPrefix("/stories/") { p.open(u) } else { p.turn(to: u) }
-        withAnimation(.easeOut(duration: 0.22)) { page = p }
+        withAnimation(.easeOut(duration: 0.22)) { if page != nil { over.removeLast() }; over.append(.page(p)) }
     }
     func closePage() {
-        withAnimation(.easeIn(duration: 0.18)) { page = nil }
+        guard page != nil else { return }
+        withAnimation(.easeIn(duration: 0.18)) { _ = over.removeLast() }
         Task { try? await Task.sleep(nanoseconds: 300_000_000); makeSpare() }
     }
+    /// Someone's story from a page (their ring on a profile, a link, a chat): in the app's own viewer.
+    func openStory(_ name: String, pk: String? = nil) {
+        if case .story? = over.last { return }   // a second tap while it opens
+        StoryStore.shared.viewerOpened()
+        withAnimation(.easeOut(duration: 0.2)) { over.append(.story(GuestStory(name, pk))) }
+    }
+    func closeStory(_ g: GuestStory) {
+        guard over.last?.id == ObjectIdentifier(g) else { return }
+        withAnimation(.easeIn(duration: 0.2)) { _ = over.removeLast() }
+        let more = viewer != nil || over.contains { if case .story = $0 { return true }; return false }
+        if more { StoryStore.shared.letGo(); StoryStore.shared.rebuild() } else { StoryStore.shared.viewerClosed() }
+        page?.showRings()
+        for t in tabs.values { t.showRings() }
+    }
+    #if DEBUG
+    func closeAll() { while !over.isEmpty { if case .story(let g)? = over.last { closeStory(g) } else { closePage() } }; viewer = nil }
+    #endif
     /// One page kept warm, so a profile or post opens at once.
     @Published private(set) var spare: WebPage?
     func makeSpare() {
-        guard page == nil, Instagram.shared.signIn == .yes, !Signal.shared.gentle, !Signal.shared.offline else { return }
+        guard over.isEmpty, Instagram.shared.signIn == .yes, !Signal.shared.gentle, !Signal.shared.offline else { return }
         if let s = spare, s.state != .failed, Date().timeIntervalSince(s.made) < 1800 { return }
         let s = WebPage(.over)
         s.warm()
@@ -198,8 +225,8 @@ struct RootView: View {
                 }
                 .tint(.primary)
             }
-            .accessibilityHidden(nav.page != nil || ig.signIn == .no)
-            if nav.viewer == nil, let p = nav.page { OverPage(page: p).transition(.move(edge: .trailing)).zIndex(2) }
+            .accessibilityHidden(!nav.over.isEmpty || ig.signIn == .no)
+            if nav.viewer == nil { Overs().zIndex(2) }
             if ig.signIn == .no { SignInView().zIndex(3) }
         }
         .overlay(alignment: .bottom) {
@@ -224,11 +251,11 @@ struct RootView: View {
             Actions.shared.send()
             HomeStore.shared.signalReturned()
             for t in nav.tabs.values { t.signalReturned() }
-            nav.page?.signalReturned()
+            for case .page(let p) in nav.over { p.signalReturned() }
         }
         .onChange(of: phase) { _, p in
             if p == .active { StoryStore.shared.library.dropExpired(); Actions.shared.send(); Task { await StoryStore.shared.resume() }; nav.makeSpare() }
-            if p == .background { HomeStore.shared.save(); Actions.shared.leavingApp() }
+            if p == .background { StoryStore.shared.letGo(); HomeStore.shared.save(); Actions.shared.leavingApp() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in nav.dropSpare() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in StoryStore.shared.quitting() }

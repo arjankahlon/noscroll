@@ -50,6 +50,70 @@
     post({ type: 'back' });
   }, true);
 
+  /* ---------- Stories open in the app's own viewer ---------- */
+  // Someone's ring (a profile, a post, search, a chat) or a link to a story. Highlights and a story
+  // page the app itself loaded (yours, or something to answer) stay Instagram's.
+  var loadedStory = /^\/stories\//.test(location.pathname);
+  function storyIn(path) {
+    var m = /^(?:https:\/\/(?:www\.)?instagram\.com)?\/stories\/([A-Za-z0-9._]+)(?:\/(\d+))?/.exec(path || '');
+    return m && m[1] !== 'highlights' ? { type: 'story', username: m[1], pk: m[2] || '' } : null;
+  }
+  function rings() {
+    return [].filter.call(document.querySelectorAll('[role="button"] > canvas'), function (c) { return !c.closest('a[href*="/stories/highlights/"]') && ringName(c); });
+  }
+  function ringName(c) {
+    var i = c.parentElement.querySelector('img[alt]'), m = i && /^([A-Za-z0-9._]+)['’]s profile picture$/.exec(i.alt);
+    return m ? m[1] : '';
+  }
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (loadedStory || !t || !t.closest) return;
+    var a = t.closest('a[href]'), s = a && storyIn(a.getAttribute('href'));
+    if (!s && !(a && /\/stories\/highlights\//.test(a.getAttribute('href')))) {
+      for (var b = t.closest('[role="button"]'), up = 0; b && up < 3 && !s; b = b.parentElement && b.parentElement.closest('[role="button"]'), up++) {
+        var c = b.querySelector(':scope > canvas');
+        if (c && ringName(c)) s = { type: 'story', username: ringName(c), pk: '' };
+      }
+    }
+    if (!s) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    post(s);
+  }, true);
+  // Instagram got to its viewer some other way: back out of it, and open the app's.
+  var handled = '';
+  function storyRouteStep() {
+    var s = !loadedStory && storyIn(location.pathname);
+    if (!s) { handled = ''; return; }
+    if (handled === s.username) return;
+    handled = s.username;
+    history.back();
+    post(s);
+  }
+  // Rings follow what was watched in the app: true is unseen, false is seen.
+  function ringStep() {
+    var fresh = rings().filter(function (c) { return !c.__flRing; });
+    if (!fresh.length) return;
+    fresh.forEach(function (c) { c.__flRing = true; });
+    post({ type: 'rings' });
+  }
+  window.__flRingNames = function () { return rings().map(ringName).filter(function (n, i, a) { return a.indexOf(n) === i; }); };
+  window.__flRings = function (how) {
+    rings().forEach(function (c) {
+      var on = how[ringName(c)], g = c.getContext('2d');
+      if (on === undefined || !g) return;
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.globalCompositeOperation = 'source-in';   // the ring that's there, in another colour
+      if (on) {
+        var p = g.createLinearGradient(0, c.height, c.width, 0);
+        p.addColorStop(0, '#fdc926'); p.addColorStop(0.45, '#fb3958'); p.addColorStop(1, '#c837ab');
+        g.fillStyle = p;
+      } else g.fillStyle = matchMedia('(prefers-color-scheme: dark)').matches ? '#363636' : '#dbdbdb';
+      g.fillRect(0, 0, c.width, c.height);
+      g.restore();
+    });
+  };
+
   /* ---------- 3. Instagram's own bottom bar ---------- */
   var bottomBar = null;
 
@@ -623,6 +687,29 @@
     });
     return best;
   }
+  // Opened from a story that was playing this video: go on from the same spot (and speed). Instagram may
+  // swap the video or start it over while the page settles, so it's checked for a moment after. The
+  // first touch ends it: from then on the video is yours.
+  window.__flResume = function (at, fast) {
+    var path = function () { return location.pathname.replace(/\/+$/, ''); };
+    var here = path(), began = Date.now(), set = 0, tries = 0, timer = null;
+    function stop() { clearInterval(timer); document.removeEventListener('touchstart', stop, true); }
+    function step() {
+      if (path() !== here || Date.now() - began > 10000 || (set && Date.now() - set > 2500)) return stop();
+      var v = bigVideo();
+      if (!v || v.readyState < 1 || !(v.duration > 0)) return;
+      if (fast) { samePage(); playRate = 2; if (v.playbackRate !== 2) setRateKeepingSpot(v, 2); }
+      if (at < 1 || at > v.duration - 0.5) { if (!set) set = Date.now(); return; }
+      if (!set || (v.currentTime < at - 1 && tries < 4)) {
+        v.currentTime = at;
+        tries++;
+        if (!set) set = Date.now();
+      }
+    }
+    document.addEventListener('touchstart', stop, { capture: true, passive: true });
+    timer = setInterval(step, 50);
+    step();
+  };
   function showRate(btn, rate) {
     var two = rate > 1.5;
     btn.textContent = two ? '2×' : '1×';
@@ -818,7 +905,7 @@
   }
   /* ---------- run ---------- */
   var queued = false, last = 0;
-  var STEPS = [homeStep, routeMarkStep, hideBottomBar, hideAppPrompts, focusSearch, shareStep, shareAppsStep, ownProfileLookStep, feedbackDmStep,
+  var STEPS = [homeStep, storyRouteStep, ringStep, routeMarkStep, hideBottomBar, hideAppPrompts, focusSearch, shareStep, shareAppsStep, ownProfileLookStep, feedbackDmStep,
     inboxBackStep, profileMenuStep, storyMenuStep, speedButtonStep];
   if (TAB === 'messages') STEPS.push(dmBadgeStep);
   function run() {

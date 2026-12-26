@@ -41,10 +41,15 @@ enum DebugHooks {
         switch p.first {
         case "offline": Signal.shared.forced = a == "on"; return "ok"
         case "open": Nav.shared.open(a); return "ok"
+        // openat <seconds> <path>: a page whose video goes on from there, at 2×.
+        case "openat": let q = a.split(separator: " ").map(String.init); if q.count == 2 { Nav.shared.open(q[1], at: Double(q[0]), fast: true) }; return "ok"
         case "tab": Nav.shared.tab = Tab(rawValue: a) ?? .home; return "ok"
         case "settings": Nav.shared.showSettings = true; return "ok"
-        case "close": Nav.shared.viewer = nil; Nav.shared.closePage(); Nav.shared.showSettings = false; Guide.shared.show = false; return "ok"
+        case "close": Nav.shared.closeAll(); Nav.shared.showSettings = false; Guide.shared.show = false; return "ok"
         case "story": StoryStore.shared.testing = true; let r = StoryStore.shared.row.items; if let i = Int(a) ?? r.firstIndex(where: { if case .person(let p) = $0.kind { return p.user.username == a }; return false }), r.indices.contains(i) { Nav.shared.open(r[i]) }; return "ok"
+        // guest <username> [pk]: a story as if from their profile. testing: the next one opened by a tap marks nothing.
+        case "guest": StoryStore.shared.testing = true; let q = a.split(separator: " ").map(String.init); if let n = q.first { Nav.shared.openStory(n, pk: q.count > 1 ? q[1] : nil) }; return "ok"
+        case "testing": StoryStore.shared.testing = true; return "ok"
         case "stack": StoryStore.shared.testing = true; if let r = StoryStore.shared.row.items.first(where: { if case .stack(let g) = $0.kind { return g.members.count >= (Int(a) ?? 1) }; return false }) { Nav.shared.open(r) }; return "ok"
         case "repost": if let r = StoryStore.shared.row.items.first(where: { $0.mark == .repost && $0.unseen }) { Nav.shared.open(r) }; return "ok"
         case "feed": HomeStore.shared.show(FeedMode(rawValue: a) ?? .friends); return "ok"
@@ -101,6 +106,7 @@ enum DebugHooks {
             o["feeds"] = HomeStore.shared.feeds.map { "\($0.key) \($0.value.fresh.count)+\($0.value.earlier.count)" }.sorted().joined(separator: ", ")
             o["spare"] = Nav.shared.spare.map { "\($0.state)" } ?? "none"
             o["over"] = Nav.shared.page.map { "\($0.state) \($0.path)" } ?? ""
+            o["layers"] = Nav.shared.over.count
             o["viewer"] = Nav.shared.viewer != nil
             return JSONText.string(o)
         }

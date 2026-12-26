@@ -56,6 +56,8 @@ struct RowFacts {
     var offline = false
     /// Stories watched in this app (Instagram may not know yet).
     var watched: Set<String> = []
+    /// Watched with the eye off: these stay unseen everywhere, whatever Instagram's count says.
+    var hidden: Set<String> = []
     /// Saved for offline: username to whether all of theirs have been watched, in the saved order.
     var saved: [(name: String, done: Bool)] = []
     var downloading = false
@@ -64,9 +66,14 @@ struct RowFacts {
     /// Who was in each stack when you last opened it.
     var openedStacks: [String: [String]] = [:]
 
-    func seen(_ i: StoryItem, by reelSeen: Int) -> Bool { i.takenAt <= reelSeen || watched.contains(i.pk) }
+    func seen(_ i: StoryItem, by reelSeen: Int) -> Bool { !hidden.contains(i.pk) && (i.takenAt <= reelSeen || watched.contains(i.pk)) }
+    func hides(_ p: StoryPerson) -> Bool {
+        !hidden.isEmpty && (p.pks.contains(where: hidden.contains) || reels[p.id]?.items.contains { hidden.contains($0.pk) } ?? false)
+    }
 
     func allSeen(_ p: StoryPerson) -> Bool {
+        // Instagram's time per person would count a hidden one as seen once a newer one is.
+        if hides(p) { return false }
         if p.latest > 0 && p.seen >= p.latest { return true }
         if let r = reels[p.id], let last = r.items.last {
             // Instagram keeps one time per person: seeing the newest counts as seeing them all.
@@ -120,7 +127,7 @@ struct RowFacts {
             if p.user.id == me { out.mine = p; continue }
             out.total += 1
             let inStack = stackOf[p.user.username].map { (openedStacks[$0.code] ?? []).contains(p.user.username) } ?? false
-            if allSeen(p) || done[p.user.username] == true || inStack { out.seen += 1 }
+            if allSeen(p) || !hides(p) && (done[p.user.username] == true || inStack) { out.seen += 1 }
             people.append(p)
         }
 
@@ -132,7 +139,7 @@ struct RowFacts {
                 guard slotOf[name] != nil else { return nil }
                 return RowItem(kind: .stack(g), unseen: g.unseen, mark: .repost, red: false, saved: false, dimmed: offline, opens: !offline)
             }
-            let unseen = have.map { !$0 } ?? !allSeen(p)
+            let unseen = hides(p) || (have.map { !$0 } ?? !allSeen(p))
             let m = mark(p)
             let red = m != .none && unseen && marksRed && have == nil && !(downloading && planned.contains(name))
             return RowItem(kind: .person(p), unseen: unseen, mark: m, red: red, saved: have != nil, dimmed: offline && have == nil, opens: have != nil || !offline)
@@ -160,7 +167,7 @@ struct RowFacts {
         let codes = Set(stacks().map(\.code))
         return row.compactMap { p in
             guard p.user.id != me, !allSeen(p), let r = reels[p.id] else { return nil }
-            let left = r.items.filter { !seen($0, by: max(p.seen, r.seen)) }
+            let left = r.items.filter { !seen($0, by: max(p.seen, r.seen)) && !hidden.contains($0.pk) }   // you've watched the hidden ones
             guard left.contains(where: { !$0.isVideo && !$0.isShare }) else { return nil }
             let items = left.filter { i in !(i.sharedCode.map(codes.contains) ?? false) && !(i.videoURL ?? i.imageURL).isEmpty }
             return items.isEmpty ? nil : (r, items)

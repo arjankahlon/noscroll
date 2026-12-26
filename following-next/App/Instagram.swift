@@ -17,6 +17,7 @@ final class Instagram: NSObject, ObservableObject {
     private struct Session: Codable { var dtsg: String; var lsd: String; var actor: String; var at: Date }
     private var session: Session? { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(session), forKey: "next.session") } }
     private var refreshing: Task<Session, Error>?
+    private var screenVersion: String?
     private(set) var book: QueryBook { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(book), forKey: "next.book") } }
     private var teacher: Teacher?
     private var taughtAt = Date.distantPast
@@ -175,6 +176,30 @@ final class Instagram: NSObject, ObservableObject {
             throw IGError.refused(String(text.prefix(200)))
         }
         return o
+    }
+
+    /// "About this account". Only reads. The screen's version comes from one of Instagram's pages and
+    /// goes out of date when Instagram updates, so a refusal gets one more try with a fresh one.
+    func about(_ id: String) async throws -> AboutAccount {
+        guard !id.isEmpty, id.allSatisfy(\.isNumber) else { throw IGError.refused("no account id") }
+        if let v = screenVersion, let a = try await aboutOnce(id, v) { return a }
+        for path in ["/", "/accounts/edit/"] {
+            guard let v = Self.match(#""WebBloksVersioningID",\[\],\{"versioningID":"([0-9a-f]+)""#, try await fetch(path)) else { continue }
+            screenVersion = v
+            if let a = try await aboutOnce(id, v) { return a }
+            break
+        }
+        throw IGError.refused("no about screen")
+    }
+    private func aboutOnce(_ id: String, _ version: String) async throws -> AboutAccount? {
+        let s = try await currentSession()
+        let sum = s.dtsg.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        let body = Self.form(["__d": "www", "__user": "0", "__a": "1", "__comet_req": "7", "fb_dtsg": s.dtsg, "jazoest": "2\(sum)", "lsd": s.lsd,
+                              "params": JSONText.string(["referer_type": "ProfileMore", "target_user_id": id])])
+        do {
+            let text = try await fetch("/async/wbloks/fetch/?appid=com.bloks.www.ig.about_this_account&type=app&__bkv=" + version, post: body, headers: ["x-fb-lsd": s.lsd])
+            return await Self.parse(text).flatMap(AboutAccount.init)
+        } catch IGError.refused(let why) { log("about refused: \(why)"); return nil }
     }
 
     nonisolated private static func parse(_ text: String) async -> Obj? { JSONText.first(text) }

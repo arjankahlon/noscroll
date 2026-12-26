@@ -30,12 +30,13 @@ final class StoryStore: ObservableObject {
         let old = Int(Date().timeIntervalSince1970) - 2 * 86400
         watched = (watchedFile.read() ?? [:]).filter { $0.value > old }
         opened = openedFile.read() ?? [:]
-        quiet = quietFile.read() ?? []
+        quiet = (quietFile.read() ?? []).intersection(watched.keys)
         // The row as it was, until Instagram answers (or for as long as there's no signal).
         if let r = rowFile.read(), r.at.timeIntervalSinceNow > -86400 {
             people = r.people.filter { $0.latest > Int(Date().timeIntervalSince1970) - 86400 }
             reels = Dictionary(r.reels.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         }
+        guests = guestFile.read() ?? [:]
         library.changed = { [weak self] in self?.libraryTick += 1; self?.rebuild() }
         library.dropExpired()
         rebuild()
@@ -46,7 +47,7 @@ final class StoryStore: ObservableObject {
     private var facts: RowFacts {
         var f = RowFacts()
         f.row = people; f.reels = reels; f.me = Instagram.shared.me; f.offline = Signal.shared.offline
-        f.watched = Set(watched.keys)
+        f.watched = Set(watched.keys); f.hidden = quiet
         if AppSettings.shared.isOn("offlineStories") {
             f.saved = library.people.map { p in (p.user.username, p.stories.allSatisfy { isWatched($0.item.pk) }) }
             f.downloading = library.downloading || finding
@@ -67,7 +68,7 @@ final class StoryStore: ObservableObject {
             let o = try await Instagram.shared.get("/api/v1/feed/reels_tray/")
             guard let r = StoryPerson.row(o) else { return }
             people = r
-            let ids = Set(r.map(\.id))
+            let ids = Set(r.map(\.id)).union(guests.values)
             reels = reels.filter { ids.contains($0.key) }
             loaded = true
             // Seen on another phone: those copies aren't needed.
@@ -116,7 +117,7 @@ final class StoryStore: ObservableObject {
             }
         }
         // Someone who took theirs down since: nothing to show, and not asked for again.
-        for id in ids where !list.contains(where: { $0.id == id && !$0.items.isEmpty }) { people.removeAll { $0.id == id } }
+        for id in ids where !list.contains(where: { $0.id == id && !$0.items.isEmpty }) { people.removeAll { $0.id == id }; reels[id] = nil }
         rebuild()
         return true
     }
@@ -136,15 +137,35 @@ final class StoryStore: ObservableObject {
     #endif
     func didWatch(_ i: StoryItem, _ p: StorySession.Person) {
         #if DEBUG
-        if testing { return }
+        if testing { holding = known(i, p) || quiet.contains(i.pk) ? nil : (i, p); return }
         #endif
         let first = watched[i.pk] == nil
         if first { watched[i.pk] = i.takenAt; watchedFile.write(watched) }
         guard first, !quiet.contains(i.pk) else { return }
         // Already seen by Instagram's count: nothing to tell.
-        if let r = people.first(where: { $0.id == p.id }), i.takenAt <= r.seen { return }
-        tell(i, p)
+        if known(i, p) { return }
+        holding = (i, p)
         rebuild()
+    }
+    /// The view of the story on screen. Instagram hears about it when you move on (or leave the app),
+    /// so that the eye can still stop it.
+    @Published private var holding: (item: StoryItem, person: StorySession.Person)?
+    func letGo(except pk: String? = nil) {
+        guard let h = holding, h.item.pk != pk else { return }
+        holding = nil
+        #if DEBUG
+        if testing { Instagram.shared.log("TEST would tell \(h.item.pk)"); return }
+        #endif
+        tell(h.item, h.person)
+    }
+    private func known(_ i: StoryItem, _ p: StorySession.Person) -> Bool { i.takenAt <= seenUpTo(p.id) }
+    /// Instagram's own count for someone, also for people who aren't in the row.
+    private func seenUpTo(_ id: String) -> Int { max(people.first { $0.id == id }?.seen ?? 0, reels[id]?.seen ?? 0) }
+    enum View { case willTell, wontTell, told }
+    /// What the eye shows. Told can't be taken back, so then there's no eye.
+    func view(_ i: StoryItem) -> View {
+        if quiet.contains(i.pk) { return .wontTell }
+        return holding?.item.pk == i.pk || Actions.shared.box.waiting("seen " + i.pk) ? .willTell : .told
     }
     func bringOver(_ o: [String: Obj]) {
         let now = Int(Date().timeIntervalSince1970)
@@ -155,10 +176,20 @@ final class StoryStore: ObservableObject {
     private func tell(_ i: StoryItem, _ p: StorySession.Person) {
         Actions.shared.add(.storySeen(reelId: p.id, pk: i.pk, ownerId: p.user.id, takenAt: i.takenAt, seenAt: Int(Date().timeIntervalSince1970)))
     }
-    /// The eye: don't tell Instagram about this view (or do, after all). False if it's already been told.
-    func toggleQuiet(_ i: StoryItem, _ p: StorySession.Person) {
-        if quiet.remove(i.pk) != nil { tell(i, p) } else { quiet.insert(i.pk); Actions.shared.box.cancel(slot: "seen " + i.pk) }
+    /// The eye: don't tell Instagram about this view, or do after all. Says how it is now.
+    func toggleQuiet(_ i: StoryItem, _ p: StorySession.Person) -> View {
+        switch view(i) {
+        case .told: return .told
+        case .wontTell: quiet.remove(i.pk); holding = (i, p)
+        case .willTell:
+            if holding?.item.pk == i.pk { holding = nil }
+            else if !Actions.shared.box.cancel(slot: "seen " + i.pk) { return .told }
+            quiet.insert(i.pk)
+        }
         quietFile.write(quiet)
+        keepGuests()
+        rebuild()
+        return view(i)
     }
     func finished(_ a: Action) { if case let .storySeen(_, pk, _, _, _) = a { library.forget([pk]) } }
 
@@ -173,7 +204,7 @@ final class StoryStore: ObservableObject {
 
     /// A sitting that starts with someone in the row. Offline (or for someone saved): the saved ones.
     func session(from id: String, in items: [RowItem]) -> StorySession? {
-        let seen = Set(watched.keys)
+        let seen = Set(watched.keys).subtracting(quiet)
         let off = Signal.shared.offline
         let savedNames = Set(library.people.map(\.user.username))
         let start = items.first { $0.id == id }
@@ -198,22 +229,60 @@ final class StoryStore: ObservableObject {
         guard !list.isEmpty else { return nil }
         // Seen in Instagram's own app counts for where to start.
         var known = seen
-        for p in list { if let r = people.first(where: { $0.id == p.id }) { for i in p.items ?? [] where i.takenAt <= r.seen { known.insert(i.pk) } } }
+        for p in list { if let r = people.first(where: { $0.id == p.id }) { for i in p.items ?? [] where i.takenAt <= r.seen && !quiet.contains(i.pk) { known.insert(i.pk) } } }
         return StorySession(people: list, start: list.first?.id, watched: known)
     }
     func reel(_ id: String) async -> (items: [StoryItem], seen: Set<String>)? {
         if reels[id] == nil || (reels[id]?.items.last?.takenAt ?? 0) < (people.first { $0.id == id }?.latest ?? 0) { guard await getReels([id]) else { return nil } }
         guard let r = reels[id] else { return ([], []) }
-        let upTo = max(r.seen, people.first { $0.id == id }?.seen ?? 0)
-        return (r.items, Set(r.items.filter { $0.takenAt <= upTo || isWatched($0.pk) }.map(\.pk)))
+        let upTo = seenUpTo(id)
+        return (r.items, Set(r.items.filter { ($0.takenAt <= upTo || isWatched($0.pk)) && !quiet.contains($0.pk) }.map(\.pk)))
     }
-    func openedStack(_ s: Stack) { opened[s.code] = s.members.map(\.username); openedFile.write(opened) }
+
+    /// Ids of people whose story was opened from a page, by username. They needn't be in the row.
+    /// Kept while a story of theirs is hidden, so its ring stays red after a restart too.
+    private var guests: [String: String] = [:]
+    private let guestFile = JSONFile<[String: String]>(Places.file("guests.json"))
+    private func keepGuests() {
+        guestFile.write(guests.filter { g in reels[g.value]?.items.contains { quiet.contains($0.pk) } ?? false })
+        keep()
+    }
+    enum GuestError: Error { case noSignal, gone }
+    /// Someone's story opened from a profile, search, a chat...: the same stories and the same marks as
+    /// in the row. pk: one story in particular.
+    func guest(_ name: String, pk: String?) async throws -> StorySession {
+        var id = people.first { $0.user.username == name }?.id ?? guests[name]
+        if id == nil {
+            do { id = try await HomeStore.shared.idOf(name) } catch { throw GuestError.noSignal }
+        }
+        guard let id else { throw GuestError.gone }
+        guests[name] = id
+        // Always the newest: asking isn't a view.
+        let r = await getReels([id])
+        guard let all = reels[id], !all.items.isEmpty else { throw r ? GuestError.gone : GuestError.noSignal }
+        guard let now = await reel(id) else { throw GuestError.noSignal }
+        var s = StorySession(people: [.init(id: id, user: all.user, items: now.items)], start: id, watched: now.seen)
+        if let pk { s.go(to: pk) }
+        return s
+    }
+    /// How someone's ring should look on Instagram's own pages: nil if nothing was watched here.
+    func ring(_ name: String) -> Bool? {
+        guard let id = people.first(where: { $0.user.username == name })?.id ?? guests[name], let r = reels[id], !r.items.isEmpty else { return nil }
+        if r.items.contains(where: { quiet.contains($0.pk) }) { return true }
+        guard r.items.contains(where: { isWatched($0.pk) }) else { return nil }
+        let upTo = seenUpTo(id)
+        return !(r.items.last.map { $0.takenAt <= upTo || isWatched($0.pk) } ?? false || r.items.allSatisfy { $0.takenAt <= upTo || isWatched($0.pk) })
+    }
+    func openedStack(_ s: Stack) { letGo(); opened[s.code] = s.members.map(\.username); openedFile.write(opened) }
 
     func viewerOpened() { guard !viewing else { return }; viewing = true; library.viewerOpened() }
     func viewerClosed() {
         viewing = false
+        letGo()
         #if DEBUG
+        let wasTesting = testing
         testing = false
+        if wasTesting { quiet.formIntersection(watched.keys); quietFile.write(quiet) }
         #endif
         library.viewerClosed(waiting: unsent)
         tidy()
@@ -223,7 +292,6 @@ final class StoryStore: ObservableObject {
     func tidy() {
         guard !Signal.shared.offline, !quiet.isEmpty else { return }
         library.forget(quiet)
-        if !viewing { quiet = []; quietFile.write(quiet) }
     }
 
     // MARK: Load offline stories

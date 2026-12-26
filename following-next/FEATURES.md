@@ -20,9 +20,15 @@ profiles. Tap for the next copy, swipe sideways for the next person, up for the 
 **Stories**: tap forward or back, a photo stays 6 s and a video its length (hold: paused until you move on or press play), tap a visible
 tag or the shared post to open it over the story (hidden tags are listed below; setting to hide them), swipe sideways for the next person, down to close,
 like, reply, mute, links, mentions, shared post. Song name on a photo with music.
+"About this account" in the "..." menu: what Instagram says (date joined, country, verified and so on). Eye button on every
+story Instagram hasn't been told about: a view is sent when you move on, unless you tap the eye (white: left unseen, its ring stays
+red everywhere in the app; grey: it will be sent; watching a hidden one again keeps it hidden and says so). Once it's sent there's no eye.
+The same viewer opens from anyone's ring or a story link on Instagram's pages (profiles, posts, search, chats), with the same marks.
+Instagram's own viewer is only for your own story, highlights, polls and the "..." menu; it never sends views of other people's stories.
+Reposted videos: 1×/2× button (back to 1× for each story), and opening the post goes on from the same spot.
 
 **Offline stories**: saves everyone with an unwatched photo of their own (photos first, then reposts,
-then videos). Resumes after signal loss. Same timer as online stories. Eye button: don't send this view.
+then videos). Resumes after signal loss. Same timer as online stories.
 Views, likes and replies wait and are sent once online. Saved files go once Instagram has been told,
 when they expire, or on force close. Tap the green label to clear.
 

@@ -4,7 +4,9 @@ import SwiftUI
 struct PostCard: View, Equatable {
     let post: Post; let width: CGFloat; let bio: String?; let menu: () -> Void
     static func == (a: PostCard, b: PostCard) -> Bool { a.post == b.post && a.width == b.width && a.bio == b.bio }
-    @State private var slide: Int? = 0
+    /// The slide on screen, worked out from where the photos really are rather than from iOS's own report of
+    /// it (`scrollPosition`). The dots, the count and the tags all use it.
+    @State private var slide = 0
     @State private var tags = false
     @State private var heart = 0
     @State private var open = false
@@ -51,16 +53,22 @@ struct PostCard: View, Equatable {
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 0) {
                 ForEach(Array(post.media.enumerated()), id: \.offset) { i, m in
-                    Slide(media: m, width: width, height: h, tags: tags && (slide ?? 0) == i, current: (slide ?? 0) == i) { tags.toggle() } like: { like() }
+                    Slide(media: m, width: width, height: h, tags: tags && slide == i, current: slide == i) { tags.toggle() } like: { like() }
                         .frame(width: width, height: h).clipped().id(i)
                 }
-            }.scrollTargetLayout()
+            }
+            .scrollTargetLayout()
+            .background(GeometryReader { g in
+                let at = min(post.media.count - 1, max(0, Int((-g.frame(in: .named("slides")).minX / max(1, width)).rounded())))
+                Color.clear.onChange(of: at, initial: true) { _, n in slide = n }
+            })
         }
-        .scrollTargetBehavior(.paging).scrollPosition(id: $slide).scrollDisabled(post.media.count < 2)
+        .scrollTargetBehavior(.paging).scrollDisabled(post.media.count < 2)
+        .coordinateSpace(name: "slides")
         .frame(width: width, height: h).background(.black)
         .overlay(alignment: .topTrailing) {
             if post.media.count > 1 {
-                Text("\((slide ?? 0) + 1)/\(post.media.count)").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                Text("\(slide + 1)/\(post.media.count)").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 9).padding(.vertical, 4).background(.black.opacity(0.65), in: Capsule()).padding(12)
                     .opacity(counting ? 1 : 0).animation(.easeInOut(duration: 0.3), value: counting).allowsHitTesting(false)
             }
@@ -72,7 +80,7 @@ struct PostCard: View, Equatable {
     private func like() { heart += 1; HomeStore.shared.setLike(post, true) }
 
     private var dots: some View {
-        HStack(spacing: 4) { ForEach(post.media.indices, id: \.self) { i in Circle().fill(i == (slide ?? 0) ? Color(red: 0, green: 0.58, blue: 0.96) : Color(.systemGray4)).frame(width: 6, height: 6) } }
+        HStack(spacing: 4) { ForEach(post.media.indices, id: \.self) { i in Circle().fill(i == slide ? Color(red: 0, green: 0.58, blue: 0.96) : Color(.systemGray4)).frame(width: 6, height: 6) } }
             .frame(maxWidth: .infinity).padding(.top, 8)
     }
 

@@ -61,10 +61,16 @@ final class Outbox {
         entries.append(Entry(id: UUID(), action: a))
         save()
     }
-    func cancel(slot: String) {
+    /// False if it's already on its way.
+    @discardableResult
+    func cancel(slot: String) -> Bool {
+        let n = entries.count
         entries.removeAll { $0.action.slot == slot && $0.id != sendingNow }
         save()
+        return entries.count < n
     }
+    /// Still here, and not being sent this moment.
+    func waiting(_ slot: String) -> Bool { entries.contains { $0.action.slot == slot && $0.id != sendingNow } }
     func pending(_ slot: String) -> Action? { entries.last { $0.action.slot == slot }?.action }
 
     func flush() async {

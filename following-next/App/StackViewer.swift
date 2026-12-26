@@ -293,7 +293,7 @@ struct StackViewer: View {
     @State private var pressed: Date?
     @State private var frozen = false
     @ObservedObject private var nav = Nav.shared
-    private var held: Bool { pressed != nil || frozen || list || nav.page != nil }
+    private var held: Bool { pressed != nil || frozen || list || !nav.over.isEmpty }
 
     /// Whose copy is on screen: the one you picked, or else a copy with nothing added.
     private var shown: Stack.Member {
@@ -366,12 +366,13 @@ struct StackViewer: View {
                         .padding(.horizontal, 10).padding(.vertical, 4)
                         .background(.black.opacity(0.45), in: Capsule())
                     Spacer()
+                    if shown.item.isVideo { SpeedPill(fast: $vid.fast) }
                 }
                 Spacer()
             }
             .padding(.horizontal, 14).padding(.top, 22)
         }
-        .statusBarHidden(nav.page == nil)
+        .statusBarHidden(nav.over.isEmpty)
         .task { await an.run(group) }
         .onAppear { playIfVideo() }
         .onChange(of: shown) { frozen = false; playIfVideo() }
