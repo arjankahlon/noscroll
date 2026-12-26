@@ -292,6 +292,7 @@ struct StackViewer: View {
     @State private var list = false
     @State private var pressed: Date?
     @State private var frozen = false
+    @State private var bare = false
     @ObservedObject private var nav = Nav.shared
     private var held: Bool { pressed != nil || frozen || list || !nav.over.isEmpty }
 
@@ -371,7 +372,9 @@ struct StackViewer: View {
                 Spacer()
             }
             .padding(.horizontal, 14).padding(.top, 22)
+            .opacity(bare ? 0 : 1)
         }
+        .onHold(pressed) { on in withAnimation(.easeOut(duration: 0.15)) { bare = on } }
         .statusBarHidden(nav.over.isEmpty)
         .task { await an.run(group) }
         .onAppear { playIfVideo() }

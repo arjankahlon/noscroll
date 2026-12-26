@@ -1,6 +1,18 @@
 import SwiftUI
 import UIKit
 
+extension View {
+    /// While a finger rests on a story there's only the story, as in Instagram. From the moment a touch
+    /// counts as a hold, so a tap never makes the buttons blink.
+    func onHold(_ pressed: Date?, _ held: @escaping (Bool) -> Void) -> some View {
+        task(id: pressed) {
+            guard pressed != nil else { held(false); return }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if !Task.isCancelled { held(true) }
+        }
+    }
+}
+
 /// Every touch on a story, one by one. (SwiftUI's own gestures merge quick taps that arrive while the
 /// app is busy, so a tap could go missing, and never say when iOS takes a touch away.)
 struct TouchArea: UIViewRepresentable {

@@ -17,7 +17,7 @@ copy, who reposted it, what each added (text outside the post, other things, not
 last opened" and "Previously seen". Nothing is sent as seen from it. Not downloaded. Names open
 profiles. Tap for the next copy, swipe sideways for the next person, up for the list, down to close.
 
-**Stories**: tap forward or back, a photo stays 6 s and a video its length (hold: paused until you move on or press play), tap a visible
+**Stories**: tap forward or back, a photo stays 6 s and a video its length (hold: only the story shows; let go: paused until you move on or press play), tap a visible
 tag or the shared post to open it over the story (hidden tags are listed below; setting to hide them), swipe sideways for the next person, down to close,
 like, reply, mute, links, mentions, shared post. Song name on a photo with music.
 "About this account" in the "..." menu: what Instagram says (date joined, country, verified and so on). Eye button on every

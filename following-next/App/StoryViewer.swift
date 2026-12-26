@@ -114,6 +114,7 @@ struct StoryViewer: View {
     @StateObject private var clock = StoryClock()
     @StateObject private var video = StoryVideo()
     @State private var pressed: Date?
+    @State private var bare = false        // a finger is resting on it: only the story shows
     @State private var drag: CGFloat = 0
     @State private var text = ""
     @State private var note: String?
@@ -157,8 +158,14 @@ struct StoryViewer: View {
                     Spacer()
                     if s.item != nil { chips; bottom }
                 }
+                .opacity(bare ? 0 : 1)
             }
             .offset(y: max(0, drag))
+        }
+        .onHold(pressed) { on in
+            let hide = on && drag == 0 && !typing
+            if hide { noteEnds?.cancel() }
+            withAnimation(.easeOut(duration: 0.15)) { bare = hide; if hide { note = nil } }
         }
         .statusBarHidden(!covered)
         .onAppear { clock.done = { t in if t == s.turn { forward() } }; arrived() }
