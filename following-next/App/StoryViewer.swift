@@ -4,6 +4,7 @@ import SwiftUI
 /// One full-screen viewer; what's in it changes as you move from people to a stack and back.
 struct ViewerHost: View {
     @ObservedObject private var nav = Nav.shared
+    @ObservedObject private var actions = Actions.shared
     @State private var last: Nav.Viewer?
     var body: some View {
         ZStack {
@@ -15,6 +16,7 @@ struct ViewerHost: View {
             }
             if nav.viewer != nil { Overs().zIndex(2) }
         }
+        .overlay(alignment: .bottom) { if let n = actions.note, !nav.storyOnTop { Toast(text: n).padding(.bottom, 90) } }
         .onAppear { last = nav.viewer }
     }
 }
@@ -62,7 +64,7 @@ private struct GuestScreen: View {
                 VStack(spacing: 12) {
                     if let p = guest.problem { Text(p); Button("Try again") { guest.load() }.buttonStyle(.bordered) } else { ProgressView().tint(.white).controlSize(.large) }
                 }.foregroundStyle(.white)
-                Button { Nav.shared.closeStory(guest) } label: { Image(systemName: "xmark").font(.system(size: 20, weight: .semibold)).foregroundStyle(.white).frame(width: 40, height: 40) }
+                Button { Nav.shared.closeStory(guest) } label: { Image(systemName: "xmark").font(.system(size: 20, weight: .semibold)).foregroundStyle(.white).frame(width: 40, height: 40).contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityLabel("Close").padding(.trailing, 10).padding(.top, 20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
         }
@@ -173,6 +175,7 @@ struct StoryViewer: View {
         .onChange(of: s.turn) { _, _ in arrived() }
         .onChange(of: held) { _, _ in play() }
         .onChange(of: signal.returns) { _, _ in fetch() }
+        .onReceive(Actions.shared.$note) { n in if let n, !covered { say(n) } }
         .sheet(isPresented: $menu) { if let p = s.person { StoryMenu(person: p.user, pk: s.item?.pk, say: say) } }
     }
 
@@ -254,7 +257,8 @@ struct StoryViewer: View {
                 }
                 Spacer()
                 if let i = s.item, let p = s.person {
-                    if frozen { Button { frozen = false } label: { Image(systemName: "play.fill").font(.system(size: 18)).frame(width: 36, height: 40) }.accessibilityLabel("Play") }
+                    if i.closeFriends == true { CloseBadge(size: 24).padding(.trailing, 2) }
+                    if frozen { Button { frozen = false } label: { Image(systemName: "play.fill").font(.system(size: 18)).frame(width: 36, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Play") }
                     let view = store.view(i)
                     // Grey: they'll see you viewed it. White: they won't. Gone once Instagram knows.
                     if view != .told {
@@ -269,9 +273,9 @@ struct StoryViewer: View {
                         }.accessibilityLabel("Leave unseen").accessibilityValue(view == .wontTell ? "On" : "Off")
                     }
                     if signal.offline, store.library.file(i.pk) != nil { Image(systemName: "icloud.slash").font(.system(size: 15)).opacity(0.8) }
-                    if !signal.offline { Button { menu = true } label: { Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).frame(width: 36, height: 40) }.accessibilityLabel("More") }
+                    if !signal.offline { Button { menu = true } label: { Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel("More") }
                 }
-                Button { close() } label: { Image(systemName: "xmark").font(.system(size: 20, weight: .semibold)).frame(width: 40, height: 40) }.accessibilityLabel("Close")
+                Button { close() } label: { Image(systemName: "xmark").font(.system(size: 20, weight: .semibold)).frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Close")
             }
             .buttonStyle(.plain).foregroundStyle(.white).shadow(color: .black.opacity(0.4), radius: 3)
         }
@@ -375,9 +379,10 @@ struct StoryViewer: View {
     private func send() {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, let i = s.item, let p = s.person else { return }
-        Actions.shared.add(.storyReply(mediaId: i.id, reelId: p.id, ownerId: p.user.id, text: t, key: Actions.messageKey()))
         text = ""; typing = false
-        say(signal.offline ? "Reply will send when you're back online" : "Reply sent")
+        // "Reply sent" once Instagram says so.
+        say(signal.offline ? "Reply will send when you're back online" : "Sending reply…")
+        Actions.shared.add(.storyReply(mediaId: i.pk, reelId: p.id, ownerId: p.user.id, text: t, key: Actions.messageKey()))
     }
     private func hiddenNote(_ p: StorySession.Person) -> String { "@\(p.user.username) won't see that you viewed this" }
     private func say(_ t: String) {

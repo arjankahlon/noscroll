@@ -494,7 +494,10 @@ struct SharerList: View {
                 .buttonStyle(.borderless)
             VStack(alignment: .leading, spacing: 2) {
                 Button { open(m.username) } label: {
-                    Text(m.username).font(.system(size: 14, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Text(m.username).font(.system(size: 14, weight: .semibold))
+                        if m.item.closeFriends == true { CloseBadge(size: 15) }
+                    }
                 }
                 .buttonStyle(.borderless)
                 .tint(.primary)   // not iOS's blue

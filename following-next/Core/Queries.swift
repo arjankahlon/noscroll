@@ -37,8 +37,8 @@ enum QueryName: String, CaseIterable {
         case .like: return Query(doc: "29239450962377927", extra: #"{"include_hidden_likes_string_variant":false}"#)
         case .unlike: return Query(doc: "29985658267787028", extra: #"{"include_hidden_likes_string_variant":false}"#)
         case .storySeen: return Query(doc: "26234228992942885")
-        case .storyLike: return Query(doc: "26938887309082050")
-        case .storyUnlike: return Query(doc: "26510485515280697")
+        case .storyLike: return Query(doc: "29577847088514176")
+        case .storyUnlike: return Query(doc: "29090384550662151")
         case .storyReply: return Query(doc: "29327482173525974")
         case .save: return Query(doc: "27365486596441074")
         case .unsave: return Query(doc: "27371251859134880")
@@ -49,6 +49,20 @@ enum QueryName: String, CaseIterable {
             o["enable_integrity_filters"] = true
             return JSONText.string(o)
         }())
+        }
+    }
+}
+
+extension QueryName {
+    /// Whether an answer says it was done. An outdated request still gets an ordinary-looking answer,
+    /// without the part that says so (story likes did, December 2026).
+    func accepted(_ answer: Obj) -> Bool {
+        guard let d = answer.obj("data") else { return false }
+        switch self {
+        case .storyLike: return d.obj("xig_send_story_like")?.bool("status") == true
+        case .storyUnlike: return d.obj("xig_unsend_story_like")?.bool("status") == true
+        case .storyReply: return d.obj("direct_story_share_reply_with_slide_message_response") != nil
+        default: return true
         }
     }
 }

@@ -28,10 +28,10 @@ struct StoryRowView: View {
     @ViewBuilder private func item(_ r: RowItem) -> some View {
         switch r.kind {
         case .person(let p):
-            bubble(name: p.user.username, unseen: r.unseen, mark: r.mark, red: r.red, dimmed: r.dimmed) {
+            bubble(name: p.user.username, unseen: r.unseen, close: r.close, mark: r.mark, red: r.red, dimmed: r.dimmed) {
                 Pic(s.library.picture(p.user.username) ?? URL(string: p.user.picURL), size: 84)
             }
-            .accessibilityElement(children: .ignore).accessibilityLabel("Story by \(p.user.username), \(r.unseen ? "not seen" : "seen")")
+            .accessibilityElement(children: .ignore).accessibilityLabel("Story by \(p.user.username), \(r.close ? "Close Friends, " : "")\(r.unseen ? "not seen" : "seen")")
         case .stack(let g):
             let m = StoryStore.cover(g)
             bubble(name: "\(g.members.count) reposted", unseen: r.unseen, mark: .repost, dimmed: r.dimmed) { Pic(m.item.imageURL, size: 150) }
@@ -39,10 +39,10 @@ struct StoryRowView: View {
         }
     }
 
-    private func bubble<V: View>(name: String, unseen: Bool, mark: StoryMark = .none, red: Bool = false, dimmed: Bool, @ViewBuilder _ picture: () -> V) -> some View {
+    private func bubble<V: View>(name: String, unseen: Bool, close: Bool = false, mark: StoryMark = .none, red: Bool = false, dimmed: Bool, @ViewBuilder _ picture: () -> V) -> some View {
         VStack(spacing: 6) {
             ZStack {
-                if unseen { Circle().strokeBorder(Self.ring, lineWidth: 3) } else { Circle().strokeBorder(Color(.systemGray3), lineWidth: 1.5) }
+                if unseen { Circle().strokeBorder(close ? Self.closeRing : Self.ring, lineWidth: 3) } else { Circle().strokeBorder(Color(.systemGray3), lineWidth: 1.5) }
                 picture().frame(width: 77, height: 77).clipShape(Circle())
             }
             .frame(width: 89, height: 89)
@@ -55,8 +55,20 @@ struct StoryRowView: View {
         }
         .padding(.top, 5).frame(width: 102).opacity(dimmed ? 0.4 : 1).contentShape(Rectangle())
     }
+    /// Close Friends: Instagram's green.
+    static let closeRing = LinearGradient(colors: [Color(red: 0.65, green: 0.88, blue: 0.23), Color(red: 0.11, green: 0.72, blue: 0.33)], startPoint: .bottomLeading, endPoint: .topTrailing)
     static let ring = LinearGradient(stops: [.init(color: Color(red: 1, green: 0.84, blue: 0), location: 0), .init(color: Color(red: 1, green: 0.48, blue: 0), location: 0.28),
         .init(color: Color(red: 1, green: 0, blue: 0.41), location: 0.58), .init(color: Color(red: 0.83, green: 0, blue: 0.77), location: 1)], startPoint: .bottomLeading, endPoint: .topTrailing)
+}
+
+/// The white star on green Instagram shows on a story for Close Friends.
+struct CloseBadge: View {
+    let size: CGFloat
+    var body: some View {
+        Image(systemName: "star.fill").font(.system(size: size * 0.52, weight: .bold)).foregroundStyle(.white)
+            .frame(width: size, height: size).background(StoryRowView.closeRing, in: Circle())
+            .accessibilityElement().accessibilityLabel("Close Friends")
+    }
 }
 
 /// Whose copy of a reposted post has nothing added (for the bubble), once worked out.

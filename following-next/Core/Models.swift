@@ -147,6 +147,7 @@ struct StoryPerson: Codable, Equatable, Identifiable {
     var seen: Int           // when the last story you saw of theirs was posted
     var latest: Int         // when their newest was posted
     var pks: [String]       // their stories, oldest first
+    var latestClose: Int?   // when their newest for Close Friends was posted
 
     init(id: String, user: Account, seen: Int, latest: Int, pks: [String]) {
         self.id = id; self.user = user; self.seen = seen; self.latest = latest; self.pks = pks
@@ -157,6 +158,7 @@ struct StoryPerson: Codable, Equatable, Identifiable {
         user = u
         seen = r.int("seen") ?? 0
         latest = r.int("latest_reel_media") ?? 0
+        latestClose = r.int("latest_besties_reel_media")
         pks = (r["media_ids"] as? [Any])?.compactMap { ($0 as? NSNumber)?.stringValue ?? $0 as? String } ?? []
     }
     static func row(_ answer: Obj) -> [StoryPerson]? {
@@ -209,6 +211,7 @@ struct StoryItem: Codable, Equatable, Identifiable {
     let mentions: [String]
     let links: [StoryLink]
     let canReply: Bool
+    var closeFriends: Bool? = nil   // posted to Close Friends only; nil if Instagram didn't say
     var spots: [StorySpot]? = nil   // tags and the shared post you can tap on the story itself
     /// Who to list under the story: tags that can't be tapped on it. Never the poster.
     func tagsBelow(poster: String) -> [String] {
@@ -249,6 +252,7 @@ struct StoryItem: Codable, Equatable, Identifiable {
         height = m.int("original_height") ?? pic?.height ?? 1920
         liked = m.bool("has_liked") ?? false
         canReply = m.bool("can_reply") ?? true
+        closeFriends = m["audience"].map { $0 as? String == "besties" }
         let song = m.arr("story_music_stickers").first?.obj("music_asset_info")
         let photo = StoryItem.isPhoto(m)
         videoURL = photo ? nil : m.arr("video_versions").first?.str("url")

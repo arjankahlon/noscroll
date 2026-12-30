@@ -165,7 +165,8 @@ final class HomeStore: ObservableObject {
         switch a {
         case let .postLike(pk, on, _):
             if let p = f.first(where: { $0.pk == pk }) { change(p.code) { $0.liked = !on; if let n = $0.likeCount { $0.likeCount = max(0, n + (on ? -1 : 1)) } } }
-            Actions.shared.say(on ? "Instagram didn't accept that like" : "Instagram didn't accept that unlike")
+            Haptic.failed()
+            Actions.shared.say(on ? "That like didn't go through. Try again" : "That post is still liked. Try again")
         case let .postSave(pk, on):
             saved[pk] = !on
             if let p = f.first(where: { $0.pk == pk }) { change(p.code) { $0.saved = !on } }

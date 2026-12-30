@@ -19,6 +19,11 @@ enum Action: Codable, Equatable {
         case .postSave(let pk, _): return "save " + pk
         }
     }
+    /// Shown as done the moment you tap, so if Instagram turns it down you should know at once: no
+    /// second try later.
+    var undoneAtOnce: Bool {
+        switch self { case .storyLike, .postLike: return true; default: return false }
+    }
     /// On or off, for the ones that can be undone.
     var on: Bool? {
         switch self {
@@ -31,7 +36,7 @@ enum Action: Codable, Equatable {
 enum SendResult { case sent, noSignal, refused }
 
 /// Kept on the phone and sent in order. No signal: everything waits. Refused: that one is dropped
-/// after a second try, so it never holds up the rest.
+/// after a second try (a like at once), so it never holds up the rest.
 @MainActor
 final class Outbox {
     struct Entry: Codable, Equatable { let id: UUID; let action: Action; var refusals = 0 }
@@ -91,7 +96,7 @@ final class Outbox {
             case .refused:
                 // (Changed again meanwhile: the newer one speaks for it.)
                 let newer = entries.contains { $0.id != e.id && $0.action.slot == e.action.slot }
-                if newer || e.refusals >= 1 {
+                if newer || e.refusals >= 1 || e.action.undoneAtOnce {
                     entries.remove(at: i)
                     save()
                     if !newer { finished(e.action, false) }

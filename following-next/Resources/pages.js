@@ -89,7 +89,7 @@
     history.back();
     post(s);
   }
-  // Rings follow what was watched in the app: true is unseen, false is seen.
+  // Rings follow what was watched in the app: true is unseen, 'close' is unseen and for Close Friends, false is seen.
   function ringStep() {
     var fresh = rings().filter(function (c) { return !c.__flRing; });
     if (!fresh.length) return;
@@ -106,7 +106,8 @@
       g.globalCompositeOperation = 'source-in';   // the ring that's there, in another colour
       if (on) {
         var p = g.createLinearGradient(0, c.height, c.width, 0);
-        p.addColorStop(0, '#fdc926'); p.addColorStop(0.45, '#fb3958'); p.addColorStop(1, '#c837ab');
+        if (on === 'close') { p.addColorStop(0, '#a6e03a'); p.addColorStop(1, '#1cb854'); }
+        else { p.addColorStop(0, '#fdc926'); p.addColorStop(0.45, '#fb3958'); p.addColorStop(1, '#c837ab'); }
         g.fillStyle = p;
       } else g.fillStyle = matchMedia('(prefers-color-scheme: dark)').matches ? '#363636' : '#dbdbdb';
       g.fillRect(0, 0, c.width, c.height);

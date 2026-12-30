@@ -57,6 +57,7 @@ enum DebugHooks {
         // Really saves (private, undone with "unsave"): the one thing a debug copy can be told to send.
         case "save", "unsave":
             do { let o = try await DryRun.$off.withValue(true) { try await Instagram.shared.ask(p[0] == "save" ? .save : .unsave, ["input": ["client_mutation_id": "7", "media_id": a]]) }; return JSONText.string(o) } catch { return "\(error)" }
+        case "greens": return StoryStore.shared.greens
         case "goto": Nav.shared.scrollTo = a; return "ok"
         case "block": usleep(600_000); return "ok"
         case "guide": Guide.shared.show = true; return "ok"
@@ -71,6 +72,13 @@ enum DebugHooks {
             return JSONText.string(["items": find(o).map { m in
                 Dictionary(uniqueKeysWithValues: ["pk", "original_width", "original_height", "media_type", "reel_mentions", "story_feed_media", "story_bloks_stickers"].compactMap { k in m[k].map { (k, $0) } })
             }] as Obj)
+        // refuse on|off: likes are turned down, as when Instagram changes how it wants to be asked.
+        case "refuse": UserDefaults.standard.set(a == "on", forKey: "debug.refuse"); return "ok"
+        case "raw":
+            guard let r = StoryStore.shared.people.first(where: { $0.user.username == a }) else { return "nobody" }
+            guard let o = try? await Instagram.shared.ask(.reels, ["reel_ids_arr": [r.id], "is_highlight": false, "media_id": NSNull()]) else { return "no answer" }
+            let i = o.obj("data")?.obj("xdt_api__v1__feed__reels_media")?.arr("reels_media").first?.arr("items") ?? []
+            return i.map { m in m.keys.sorted().filter { $0.hasPrefix("story_") || $0.contains("poll") || $0 == "audience" }.map { "\($0)=\(String(JSONText.string(["v": m[$0]!]).prefix(700)))" }.joined(separator: "\n") }.joined(separator: "\n----\n")
         case "actor": return Instagram.shared.actorNow
         case "learn": return await Instagram.shared.testLearning()
         case "eval":

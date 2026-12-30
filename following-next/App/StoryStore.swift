@@ -132,10 +132,14 @@ final class StoryStore: ObservableObject {
     }
 
     #if DEBUG
+    var greens: String { row.items.filter(\.close).map { "\($0.id) \(reels[$0.id]?.items.map { "\($0.closeFriends.map(String.init) ?? "?")" } ?? [])" }.joined(separator: ", ") + " | reels with the field: \(reels.values.filter { $0.items.contains { $0.closeFriends != nil } }.count)/\(reels.count)" }
     /// Opened by a test command, not by you: nothing is marked as seen until the viewer closes.
     var testing = false
     #endif
+    /// The story of each person's that was on screen last, by person.
+    private var lastShown: [String: String] = [:]
     func didWatch(_ i: StoryItem, _ p: StorySession.Person) {
+        lastShown[p.id] = i.pk
         #if DEBUG
         if testing { holding = known(i, p) || quiet.contains(i.pk) ? nil : (i, p); return }
         #endif
@@ -193,17 +197,29 @@ final class StoryStore: ObservableObject {
     }
     func finished(_ a: Action) { if case let .storySeen(_, pk, _, _, _) = a { library.forget([pk]) } }
 
-    func isLiked(_ i: StoryItem) -> Bool { likes[i.pk] ?? i.liked }
+    func isLiked(_ i: StoryItem) -> Bool { likes[i.pk] ?? Actions.shared.box.pending("storylike " + i.pk)?.on ?? i.liked }
     @Published private var likes: [String: Bool] = [:]
     func setLike(_ i: StoryItem, _ on: Bool) {
         likes[i.pk] = on
+        remember(i.pk, on)
         if on { Haptic.like() }
         Actions.shared.add(.storyLike(pk: i.pk, liked: on))
     }
-    func likeRefused(_ pk: String, _ on: Bool) { likes[pk] = !on; Actions.shared.say("Instagram didn't accept that like") }
+    func likeRefused(_ pk: String, _ on: Bool) {
+        likes[pk] = !on
+        remember(pk, !on)
+        Haptic.failed()
+        let who = reels.values.first { $0.items.contains { $0.pk == pk } }.map { "@\($0.user.username)'s story" } ?? "that story"
+        Actions.shared.say(on ? "Like not sent to \(who). Try again" : "\(who) is still liked. Try again")
+    }
+    /// So the heart is right after a restart too.
+    private func remember(_ pk: String, _ on: Bool) {
+        for (id, r) in reels { if let n = r.items.firstIndex(where: { $0.pk == pk }) { reels[id]?.items[n].liked = on; keep(); return } }
+    }
 
     /// A sitting that starts with someone in the row. Offline (or for someone saved): the saved ones.
-    func session(from id: String, in items: [RowItem]) -> StorySession? {
+    /// back: came to them by going back, so it starts at the story of theirs you saw last.
+    func session(from id: String, in items: [RowItem], back: Bool = false) -> StorySession? {
         let seen = Set(watched.keys).subtracting(quiet)
         let off = Signal.shared.offline
         let savedNames = Set(library.people.map(\.user.username))
@@ -230,7 +246,10 @@ final class StoryStore: ObservableObject {
         // Seen in Instagram's own app counts for where to start.
         var known = seen
         for p in list { if let r = people.first(where: { $0.id == p.id }) { for i in p.items ?? [] where i.takenAt <= r.seen && !quiet.contains(i.pk) { known.insert(i.pk) } } }
-        return StorySession(people: list, start: list.first?.id, watched: known)
+        // Hidden ones count here: you did see them.
+        var last = lastShown
+        for p in list where last[p.id] == nil { last[p.id] = p.items?.last { known.contains($0.pk) || isWatched($0.pk) }?.pk }
+        return StorySession(people: list, start: list.first?.id, watched: known, last: last, back: back)
     }
     func reel(_ id: String) async -> (items: [StoryItem], seen: Set<String>)? {
         if reels[id] == nil || (reels[id]?.items.last?.takenAt ?? 0) < (people.first { $0.id == id }?.latest ?? 0) { guard await getReels([id]) else { return nil } }
@@ -272,6 +291,12 @@ final class StoryStore: ObservableObject {
         guard r.items.contains(where: { isWatched($0.pk) }) else { return nil }
         let upTo = seenUpTo(id)
         return !(r.items.last.map { $0.takenAt <= upTo || isWatched($0.pk) } ?? false || r.items.allSatisfy { $0.takenAt <= upTo || isWatched($0.pk) })
+    }
+    /// Whether that ring is a Close Friends one.
+    func ringIsClose(_ name: String) -> Bool {
+        guard let id = people.first(where: { $0.user.username == name })?.id ?? guests[name], let r = reels[id] else { return false }
+        let upTo = seenUpTo(id)
+        return r.items.contains { $0.closeFriends == true && (quiet.contains($0.pk) || $0.takenAt > upTo && !isWatched($0.pk)) }
     }
     func openedStack(_ s: Stack) { letGo(); opened[s.code] = s.members.map(\.username); openedFile.write(opened) }
 

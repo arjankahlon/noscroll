@@ -50,6 +50,12 @@ final class Nav: ObservableObject {
     }
     @Published private(set) var over: [Over] = []
     var page: WebPage? { if case .page(let p)? = over.last { return p }; return nil }
+    /// The story viewer is what's on screen: it shows messages itself.
+    var storyOnTop: Bool {
+        if let o = over.last { if case .story = o { return true }; return false }
+        if case .story? = viewer { return true }
+        return false
+    }
     /// Goes up when Home should go back to the top.
     @Published var toTop = 0
     @Published var badge = 0
@@ -117,11 +123,11 @@ final class Nav: ObservableObject {
     private var trail: [RowItem] = []
 
     /// A bubble in the story row.
-    func open(_ r: RowItem) {
+    func open(_ r: RowItem, back: Bool = false) {
         if viewer == nil { trail = StoryStore.shared.row.items }
         switch r.kind {
         case .stack(let s): StoryStore.shared.openedStack(s); viewer = .stack(s)
-        case .person: if let s = StoryStore.shared.session(from: r.id, in: trail) { viewer = .story(s, from: r.id) }
+        case .person: if let s = StoryStore.shared.session(from: r.id, in: trail, back: back) { viewer = .story(s, from: r.id) }
         }
         if viewer != nil { StoryStore.shared.viewerOpened() }
     }
@@ -131,7 +137,7 @@ final class Nav: ObservableObject {
     func step(from id: String, _ dir: Int, unseenOnly: Bool = false) -> Bool {
         var i = (trail.firstIndex { $0.id == id } ?? -1) + dir
         while trail.indices.contains(i), !trail[i].opens || (unseenOnly && !trail[i].unseen) { i += dir }
-        if id != "", trail.indices.contains(i) { open(trail[i]); return true }
+        if id != "", trail.indices.contains(i) { open(trail[i], back: dir < 0); return true }
         if dir > 0 { viewer = nil }
         return false
     }
@@ -230,7 +236,7 @@ struct RootView: View {
             if ig.signIn == .no { SignInView().zIndex(3) }
         }
         .overlay(alignment: .bottom) {
-            if let n = actions.note { Toast(text: n).padding(.bottom, 90).transition(.opacity) }
+            if let n = actions.note, !nav.storyOnTop { Toast(text: n).padding(.bottom, 90).transition(.opacity) }
         }
         .animation(.easeInOut(duration: 0.2), value: actions.note)
         .fullScreenCover(item: $nav.viewer, onDismiss: { nav.viewerGone() }) { _ in ViewerHost().followsLook() }
@@ -261,9 +267,12 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in StoryStore.shared.quitting() }
         .task {
             Actions.shared.box.finished = { a, sent in
-                if sent { StoryStore.shared.finished(a); return }
+                if sent {
+                    if case .storyReply = a { Actions.shared.say("Reply sent") }
+                    StoryStore.shared.finished(a); return
+                }
                 if case let .storyLike(pk, on) = a { StoryStore.shared.likeRefused(pk, on) }
-                else if case .storyReply = a { Actions.shared.say("Instagram didn't accept a reply") }
+                else if case .storyReply = a { Actions.shared.say("Reply not sent: Instagram didn't accept it") }
                 else if case .storySeen = a { StoryStore.shared.finished(a) }
                 else { HomeStore.shared.refused(a) }
             }

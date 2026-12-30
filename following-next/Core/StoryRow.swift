@@ -33,6 +33,8 @@ struct RowItem: Equatable, Identifiable {
     let red: Bool
     let saved: Bool
     let dimmed: Bool
+    /// Something unseen of theirs is for Close Friends only: a green ring.
+    var close = false
     /// Can be opened as things are now.
     let opens: Bool
     var id: String { switch kind { case .person(let p): return p.id; case .stack(let s): return "stack " + s.code } }
@@ -81,6 +83,14 @@ struct RowFacts {
             return seen(last, by: upTo) || r.items.allSatisfy { seen($0, by: upTo) }
         }
         return p.pks.last.map(watched.contains) ?? false
+    }
+
+    func closeFriends(_ p: StoryPerson) -> Bool {
+        if let r = reels[p.id], (r.items.last?.takenAt ?? 0) >= p.latest, r.items.contains(where: { $0.closeFriends != nil }) {
+            let upTo = max(p.seen, r.seen)
+            return r.items.contains { $0.closeFriends == true && !seen($0, by: upTo) }
+        }
+        return (p.latestClose ?? 0) > p.seen
     }
 
     func mark(_ p: StoryPerson) -> StoryMark {
@@ -142,7 +152,7 @@ struct RowFacts {
             let unseen = hides(p) || (have.map { !$0 } ?? !allSeen(p))
             let m = mark(p)
             let red = m != .none && unseen && marksRed && have == nil && !(downloading && planned.contains(name))
-            return RowItem(kind: .person(p), unseen: unseen, mark: m, red: red, saved: have != nil, dimmed: offline && have == nil, opens: have != nil || !offline)
+            return RowItem(kind: .person(p), unseen: unseen, mark: m, red: red, saved: have != nil, dimmed: offline && have == nil, close: unseen && closeFriends(p), opens: have != nil || !offline)
         }
 
         if saved.isEmpty {

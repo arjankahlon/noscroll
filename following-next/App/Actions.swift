@@ -20,7 +20,9 @@ final class Actions: ObservableObject {
                     _ = try await Instagram.shared.ask(.storySeen, ["reelId": reel, "reelMediaId": pk, "reelMediaOwnerId": owner, "reelMediaTakenAt": taken, "viewSeenAt": at])
                 case let .storyLike(pk, on):
                     _ = try await Instagram.shared.ask(on ? .storyLike : .storyUnlike, ["input": ["media_id": pk]])
-                case let .storyReply(media, reel, owner, text, key):
+                case let .storyReply(id, reel, owner, text, key):
+                    // The story's own number: "number_owner" isn't accepted.
+                    let media = String(id.prefix { $0 != "_" })
                     _ = try await Instagram.shared.ask(.storyReply, [
                         "data": ["is_shh_mode": false, "media_id": media, "reaction_emoji": NSNull(), "reel_id": reel, "sampled": false,
                                  "share_client_context": key, "text": ["sensitive_string_value": text]] as Obj,
@@ -37,9 +39,20 @@ final class Actions: ObservableObject {
                 }
                 return .sent
             } catch IGError.refused(let why) { Instagram.shared.log("refused \(a): \(why)"); return .refused }
-            catch { return .noSignal }
+            catch { self.waits(a); return .noSignal }
         }
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in Task { @MainActor in Actions.shared.send() } }
+    }
+
+    /// Online, but Instagram gave no answer: the like or reply is kept and tried again. Said once.
+    private var saidWaiting: Set<String> = []
+    private func waits(_ a: Action) {
+        guard !Signal.shared.offline, saidWaiting.insert(a.slot).inserted else { return }
+        switch a {
+        case .storyLike(_, true), .postLike(_, true, _): say("Like not sent yet. Still trying")
+        case .storyReply: say("Reply not sent yet. Still trying")
+        default: break
+        }
     }
 
     func add(_ a: Action) { box.add(a); send() }

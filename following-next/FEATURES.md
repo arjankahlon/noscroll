@@ -7,7 +7,7 @@ Every feature of the current app stays, looking about the same. Only how it work
 **Home, top line**: "12/120 stories seen" (people whose stories are all seen); Load offline stories
 button with its states (Loading 3 of 20, N available offline, Offline · N available).
 
-**Story row**: Instagram's order. Colored ring = something unseen, gray = all seen. Marks: repost
+**Story row**: Instagram's order. Colored ring = something unseen (green: for Close Friends), gray = all seen. Marks: repost
 (wins) or video; red when a download skipped that person. While any are saved: saved and unwatched
 first, saved and watched, shared posts only, videos only, already seen. Offline: people who can't be
 opened are dimmed. Your own story shows only while you have one up.
@@ -25,6 +25,9 @@ story Instagram hasn't been told about: a view is sent when you move on, unless 
 red everywhere in the app; grey: it will be sent; watching a hidden one again keeps it hidden and says so). Once it's sent there's no eye.
 The same viewer opens from anyone's ring or a story link on Instagram's pages (profiles, posts, search, chats), with the same marks.
 Instagram's own viewer is only for your own story, highlights, polls and the "..." menu; it never sends views of other people's stories.
+Going back to someone lands on the story of theirs you saw last. Likes and replies count as sent only once
+Instagram's answer says so (`QueryName.accepted`).
+A like Instagram turns down is undone at once, with a buzz and a message. Green star: a story for Close Friends.
 Reposted videos: 1×/2× button (back to 1× for each story), and opening the post goes on from the same spot.
 
 **Offline stories**: saves everyone with an unwatched photo of their own (photos first, then reposts,

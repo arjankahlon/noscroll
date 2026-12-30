@@ -146,6 +146,7 @@ final class Instagram: NSObject, ObservableObject {
     /// once more after looking up how Instagram's site asks now.
     func ask(_ name: QueryName, _ vars: Obj, seconds: Double = 25) async throws -> Obj {
         #if DEBUG
+        if DryRun.on, name.changesSomething, UserDefaults.standard.bool(forKey: "debug.refuse") { throw IGError.refused("test") }
         if DryRun.on, name.changesSomething { DryRun.log("\(name.rawValue) \(JSONText.string(vars))"); return ["data": Obj()] }
         #endif
         let hadSession = session.map { Date().timeIntervalSince($0.at) > 120 } ?? false
@@ -155,6 +156,8 @@ final class Instagram: NSObject, ObservableObject {
                 session = nil
                 do { return try await askOnce(name, vars, seconds) } catch IGError.refused { }
             }
+            // A like is undone on screen right away; the new way to ask is ready for the next tap.
+            if [.like, .unlike, .storyLike, .storyUnlike].contains(name) { Task { _ = await learnAgain() }; throw IGError.refused(why) }
             guard await learnAgain() else { throw IGError.refused(why) }
             return try await askOnce(name, vars, seconds)
         }
@@ -172,7 +175,7 @@ final class Instagram: NSObject, ObservableObject {
                               "server_timestamps": "true", "doc_id": q.doc])
         let text = try await fetch(q.url, post: body, headers: ["x-fb-friendly-name": name.rawValue, "x-ig-app-id": "1217981644879628",
                                                                 "x-asbd-id": "359341", "x-fb-lsd": s.lsd], seconds: seconds)
-        guard let o = await Self.parse(text), o["data"] is Obj, o["errors"] == nil || !(o.obj("data")?.isEmpty ?? true) && !name.changesSomething else {
+        guard let o = await Self.parse(text), o["data"] is Obj, o["errors"] == nil || !(o.obj("data")?.isEmpty ?? true) && !name.changesSomething, name.accepted(o) else {
             throw IGError.refused(String(text.prefix(200)))
         }
         return o

@@ -45,12 +45,72 @@ final class StorySessionTests: XCTestCase {
     }
     func testBackAcrossPeopleAndBeforeStart() {
         var s = session()
-        _ = s.nextPerson(); _ = s.nextPerson()
+        while let pk = s.item?.pk { s.didWatch(pk); if s.next() == .pastEnd { break } }
+        while s.at < 2, s.nextPerson() == .moved {}
         XCTAssertEqual(s.back(), .moved)
         XCTAssertEqual(s.back(), .moved)
         XCTAssertEqual(s.item?.pk, "2")
         XCTAssertEqual(s.back(), .moved)
         XCTAssertEqual(s.back(), .beforeStart)
+    }
+    private func three() -> [StorySession.Person] {
+        [.init(id: "a", user: Account(id: "1", username: "a"), items: [story("1", 1), story("2", 2), story("3", 3)]),
+         .init(id: "b", user: Account(id: "2", username: "b"), items: [story("4", 4), story("5", 5)])]
+    }
+    func testGoingBackLandsOnTheStorySeenLast() {
+        for tap in [true, false] {
+            var s = StorySession(people: three(), start: "a")
+            s.didWatch("1"); _ = s.next(); s.didWatch("2")
+            _ = s.nextPerson(); s.didWatch("4")
+            XCTAssertEqual(tap ? s.back() : s.previousPerson(), .moved)
+            XCTAssertEqual(s.item?.pk, "2")
+        }
+        // All watched: the last one, not the first.
+        var s = StorySession(people: three(), start: "a")
+        for pk in ["1", "2", "3"] { s.didWatch(pk); _ = s.next() }
+        s.didWatch("4"); _ = s.previousPerson()
+        XCTAssertEqual(s.item?.pk, "3")
+    }
+    func testOpenedByGoingBack() {
+        XCTAssertEqual(StorySession(people: three(), start: "a", watched: ["1", "2", "3"], back: true).item?.pk, "3")
+        XCTAssertEqual(StorySession(people: three(), start: "a", watched: ["1", "2", "3"], last: ["a": "2"], back: true).item?.pk, "2")
+        XCTAssertEqual(StorySession(people: three(), start: "a", watched: ["1"], back: false).item?.pk, "2")
+        XCTAssertEqual(StorySession(people: three(), start: "a", back: true).item?.pk, "1")
+        // Their stories arrive later.
+        var s = StorySession(people: [.init(id: "a", user: Account(id: "1", username: "a"))], start: "a", last: ["a": "2"], back: true)
+        s.fill("a", three()[0].items!)
+        XCTAssertEqual(s.item?.pk, "2")
+    }
+    func testAnswersThatSaySoCount() {
+        func a(_ s: String) -> Obj { JSONText.first(s)! }
+        XCTAssertTrue(QueryName.storyLike.accepted(a(#"{"data":{"xig_send_story_like":{"status":true}}}"#)))
+        XCTAssertFalse(QueryName.storyLike.accepted(a(#"{"data":{"xig_send_story_like":{"status":false}}}"#)))
+        XCTAssertFalse(QueryName.storyLike.accepted(a(#"{"data":{"xig_send_story_like":{"__typename":"X"}}}"#)))
+        XCTAssertTrue(QueryName.storyUnlike.accepted(a(#"{"data":{"xig_unsend_story_like":{"status":true}}}"#)))
+        XCTAssertFalse(QueryName.storyReply.accepted(a(#"{"data":{"direct_story_share_reply_with_slide_message_response":null}}"#)))
+        XCTAssertTrue(QueryName.storyReply.accepted(a(#"{"data":{"direct_story_share_reply_with_slide_message_response":{"message_id":"1"}}}"#)))
+        XCTAssertTrue(QueryName.storySeen.accepted(a(#"{"data":{}}"#)))
+    }
+    func testCloseFriendsRing() {
+        var pub = story("1", 1), close = story("2", 2)
+        pub.closeFriends = false; close.closeFriends = true
+        let u = Account(id: "9", username: "a")
+        var p = StoryPerson(id: "9", user: u, seen: 0, latest: 2, pks: ["1", "2"])
+        p.latestClose = 2
+        var f = RowFacts(); f.row = [p]
+        XCTAssertTrue(f.build().items[0].close)                 // before their stories are in
+        f.reels = ["9": Reel(id: "9", user: u, items: [pub, close])]
+        XCTAssertTrue(f.build().items[0].close)
+        f.watched = ["2"]; XCTAssertFalse(f.build().items[0].close)
+        f.hidden = ["2"]; XCTAssertTrue(f.build().items[0].close)   // watched but left unseen: still green
+        // Only an ordinary one is left to see.
+        f.watched = []; f.hidden = []
+        pub = story("3", 3); pub.closeFriends = false
+        f.row[0].latest = 3; f.row[0].seen = 2; f.reels = ["9": Reel(id: "9", user: u, items: [close, pub])]
+        XCTAssertTrue(f.build().items[0].unseen); XCTAssertFalse(f.build().items[0].close)
+        XCTAssertEqual(StoryItem(["pk": "1", "audience": "besties"])?.closeFriends, true)
+        XCTAssertEqual(StoryItem(["pk": "1", "audience": NSNull()])?.closeFriends, false)
+        XCTAssertNil(StoryItem(["pk": "1"])?.closeFriends)
     }
     func testOpensAtOneStory() {
         var s = StorySession(people: [.init(id: "a", user: Account(id: "1", username: "a"), items: [story("1", 1), story("2", 2), story("3", 3)])], start: "a")
@@ -136,6 +196,16 @@ final class OutboxTests: XCTestCase {
         await o.flush()
         XCTAssertEqual(sent, [.storyLike(pk: "1", liked: true), .storyLike(pk: "2", liked: true)])
     }
+    func testRefusedLikeIsGivenUpAtOnce() async {
+        let o = Outbox(file: temp()); var tries = 0, gone: [Bool] = []
+        o.send = { _ in tries += 1; return .refused }
+        o.finished = { gone.append($1) }
+        o.add(.storyLike(pk: "1", liked: true)); await o.flush()
+        XCTAssertEqual(tries, 1); XCTAssertEqual(gone, [false]); XCTAssertTrue(o.isEmpty)
+        // A reply gets its second try.
+        o.add(.storyReply(mediaId: "1", reelId: "1", ownerId: "1", text: "x", key: "k")); await o.flush()
+        XCTAssertEqual(tries, 3); XCTAssertEqual(gone, [false, false])
+    }
     func testRefusedOneDoesNotBlockTheRest() async {
         let o = Outbox(file: temp()); var gone: [(Action, Bool)] = []
         o.add(.storyLike(pk: "bad", liked: true)); o.add(.storyLike(pk: "ok", liked: true))
@@ -143,7 +213,7 @@ final class OutboxTests: XCTestCase {
         o.finished = { gone.append(($0, $1)) }
         await o.flush()
         XCTAssertTrue(o.isEmpty)
-        XCTAssertEqual(gone.map(\.1), [true, false])
+        XCTAssertEqual(gone.map(\.1), [false, true])
     }
     func testUnlikeWhileLikeIsOnItsWay() async {
         let o = Outbox(file: temp()); var sent: [Bool?] = []

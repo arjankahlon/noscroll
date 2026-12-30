@@ -236,8 +236,8 @@ final class WebPage: NSObject, ObservableObject {
         guard state == .ready else { return }
         Task {
             guard let names = try? await web.evaluateJavaScript("window.__flRingNames ? window.__flRingNames() : []") as? [String] else { return }
-            var how: [String: Bool] = [:]
-            for n in names { if let r = StoryStore.shared.ring(n) { how[n] = r } }
+            var how: Obj = [:]
+            for n in names { if let r = StoryStore.shared.ring(n) { how[n] = r && StoryStore.shared.ringIsClose(n) ? "close" : r } }
             if !how.isEmpty { _ = try? await web.evaluateJavaScript("window.__flRings(\(JSONText.string(how))); 0") }
         }
     }
