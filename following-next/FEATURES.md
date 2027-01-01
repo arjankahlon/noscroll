@@ -7,6 +7,9 @@ Every feature of the current app stays, looking about the same. Only how it work
 **Home, top line**: "12/120 stories seen" (people whose stories are all seen); Load offline stories
 button with its states (Loading 3 of 20, N available offline, Offline · N available).
 
+**Everyone's in the row**: Instagram's list stops at 150 people (120 described, 30 as ids). The rest come from the list of who you
+follow, read slowly in the background about 30 s after opening, every 3 hours. Nobody leaves the row before their last story ends.
+
 **Story row**: Instagram's order. Colored ring = something unseen (green: for Close Friends), gray = all seen. Marks: repost
 (wins) or video; red when a download skipped that person. While any are saved: saved and unwatched
 first, saved and watched, shared posts only, videos only, already seen. Offline: people who can't be
@@ -40,7 +43,7 @@ order), All (off by default). Default feed setting. Never an old copy of the fee
 "You're all caught up" with the drawn check, haptic, story count, "View earlier posts" (seen, not liked).
 
 **Post**: picture, name, bio (hide or show per person; follower limit), location, photos and videos
-with "1/7" and dots, tags on tap, double tap to like, like, comments with count, share, menu (bio,
+with "1/7" and dots (hold the dots and move sideways to go through them), tags on tap, double tap to like, like, comments with count, share, menu (bio,
 mute, unfollow asks twice), save, "Liked by", caption with more, "View all N comments", red date when
 old. Videos: Apple's controls, Picture in Picture, 1x/2x.
 

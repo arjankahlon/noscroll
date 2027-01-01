@@ -173,6 +173,7 @@ final class Nav: ObservableObject {
 
 @MainActor
 enum Launch {
+    private(set) static var done = false
     /// Once, after updating from 1.x: what you've seen and which bios you hid. Its saved stories are
     /// deleted two days later, when the last of them has expired.
     private static func comeFromOldVersion() async {
@@ -205,6 +206,9 @@ enum Launch {
         if !Signal.shared.gentle, !Signal.shared.offline { _ = Nav.shared.web(.messages) }
         try? await Task.sleep(nanoseconds: 20_000_000_000)
         if !Signal.shared.gentle { await MutedSync.shared.refresh() }
+        // After the muted list, so nobody muted comes back this way.
+        await StoryStore.shared.findEveryone()
+        done = true
     }
 }
 
@@ -260,7 +264,7 @@ struct RootView: View {
             for case .page(let p) in nav.over { p.signalReturned() }
         }
         .onChange(of: phase) { _, p in
-            if p == .active { StoryStore.shared.library.dropExpired(); Actions.shared.send(); Task { await StoryStore.shared.resume() }; nav.makeSpare() }
+            if p == .active { StoryStore.shared.library.dropExpired(); Actions.shared.send(); Task { await StoryStore.shared.resume(); if Launch.done { await StoryStore.shared.findEveryone() } }; nav.makeSpare() }
             if p == .background { StoryStore.shared.letGo(); HomeStore.shared.save(); Actions.shared.leavingApp() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in nav.dropSpare() }

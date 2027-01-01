@@ -165,6 +165,30 @@ struct StoryPerson: Codable, Equatable, Identifiable {
         guard answer["tray"] is [Any] else { return nil }
         return answer.arr("tray").filter { !($0.bool("muted") ?? false) }.compactMap(StoryPerson.init)
     }
+    /// Instagram describes 120 people at most; asked for more, it names up to 30 others.
+    static func others(_ answer: Obj) -> [String] {
+        (answer["remaining_reel_ids_to_fetch"] as? [Any])?.compactMap { ($0 as? NSNumber)?.stringValue ?? $0 as? String } ?? []
+    }
+    /// One page of the people you follow: those with a story up, and where the next page starts.
+    static func withStories(_ page: Obj, since: Int) -> (people: [Account], next: String?)? {
+        guard page["users"] is [Any] else { return nil }
+        let next = page.str("next_max_id").flatMap { $0.isEmpty ? nil : $0 }
+        return (page.arr("users").filter { ($0.int("latest_reel_media") ?? 0) > since }.compactMap { Account($0) }, next)
+    }
+    /// From their stories, for someone the row didn't describe.
+    init?(_ r: Reel) {
+        guard let last = r.items.last else { return nil }
+        self.init(id: r.id, user: r.user, seen: r.seen, latest: last.takenAt, pks: r.items.map(\.pk))
+        latestClose = r.items.last { $0.closeFriends == true }?.takenAt
+    }
+    /// People Instagram's row leaves out, added to it: after its last unseen one, or at the end if seen.
+    static func add(_ more: [StoryPerson], to row: [StoryPerson], seen: (StoryPerson) -> Bool) -> [StoryPerson] {
+        let have = Set(row.map(\.id))
+        let new = more.filter { !have.contains($0.id) }
+        var out = row
+        out.insert(contentsOf: new.filter { !seen($0) }, at: (row.lastIndex { !seen($0) } ?? -1) + 1)
+        return out + new.filter(seen)
+    }
 }
 
 struct StoryLink: Codable, Equatable { let url: String; let x: Double; let y: Double; let w: Double; let h: Double }

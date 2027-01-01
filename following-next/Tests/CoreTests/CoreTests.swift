@@ -91,6 +91,26 @@ final class StorySessionTests: XCTestCase {
         XCTAssertTrue(QueryName.storyReply.accepted(a(#"{"data":{"direct_story_share_reply_with_slide_message_response":{"message_id":"1"}}}"#)))
         XCTAssertTrue(QueryName.storySeen.accepted(a(#"{"data":{}}"#)))
     }
+    func testPeopleLeftOutOfInstagramsRow() {
+        func p(_ n: String, seen: Bool) -> StoryPerson { StoryPerson(id: n, user: Account(id: n, username: n), seen: seen ? 5 : 0, latest: 5, pks: []) }
+        let isSeen = { (x: StoryPerson) in x.seen >= x.latest }
+        let row = [p("a", seen: false), p("b", seen: true), p("c", seen: false), p("d", seen: true)]
+        let all = StoryPerson.add([p("x", seen: true), p("y", seen: false), p("a", seen: true)], to: row, seen: isSeen)
+        XCTAssertEqual(all.map(\.id), ["a", "b", "c", "y", "d", "x"])   // nobody twice, Instagram's order kept
+        XCTAssertEqual(StoryPerson.add([p("y", seen: false)], to: [p("b", seen: true)], seen: isSeen).map(\.id), ["y", "b"])
+        XCTAssertEqual(StoryPerson.others(["remaining_reel_ids_to_fetch": ["12", 34]]), ["12", "34"])
+        XCTAssertEqual(StoryPerson.others([:]), [])
+        XCTAssertNil(StoryPerson(Reel(id: "1", user: Account(id: "1", username: "a"), items: [])))
+        XCTAssertEqual(StoryPerson(Reel(id: "1", user: Account(id: "1", username: "a"), seen: 1, items: [story("1", 1), story("2", 2)]))?.latest, 2)
+    }
+    func testWhoYouFollowHasAStoryUp() {
+        let page: Obj = ["next_max_id": "25", "users": [["pk": "1", "username": "a", "latest_reel_media": 50], ["pk": "2", "username": "b", "latest_reel_media": 0],
+                                                        ["pk": "3", "username": "c"], ["pk": "4", "username": "d", "latest_reel_media": 9]]]
+        XCTAssertEqual(StoryPerson.withStories(page, since: 10)?.people.map(\.id), ["1"])
+        XCTAssertEqual(StoryPerson.withStories(page, since: 10)?.next, "25")
+        XCTAssertNil(StoryPerson.withStories(["users": [Obj]()], since: 10)?.next)
+        XCTAssertNil(StoryPerson.withStories(["status": "fail"], since: 10))
+    }
     func testCloseFriendsRing() {
         var pub = story("1", 1), close = story("2", 2)
         pub.closeFriends = false; close.closeFriends = true

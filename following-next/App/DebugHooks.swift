@@ -57,6 +57,10 @@ enum DebugHooks {
         // Really saves (private, undone with "unsave"): the one thing a debug copy can be told to send.
         case "save", "unsave":
             do { let o = try await DryRun.$off.withValue(true) { try await Instagram.shared.ask(p[0] == "save" ? .save : .unsave, ["input": ["client_mutation_id": "7", "media_id": a]]) }; return JSONText.string(o) } catch { return "\(error)" }
+        // who: how many are in the row, and any named here. reel <id>: what Instagram says someone has up.
+        case "who": let s = StoryStore.shared; return "row \(s.people.count), seen last \(s.people.suffix(5).map { "\($0.user.username) \($0.seen >= $0.latest)" }), " + s.people.filter { !a.isEmpty && $0.user.username.contains(a) }.map { "\($0.user.username) seen=\($0.seen) latest=\($0.latest)" }.joined(separator: ", ")
+        case "everyone": Task { await StoryStore.shared.findEveryone(now: true) }; return "ok"
+        case "reel": guard let o = try? await Instagram.shared.ask(.reels, ["reel_ids_arr": [a], "is_highlight": false, "media_id": NSNull()]) else { return "no answer" }; return (Reel.list(o) ?? []).map { "\($0.user.username) seen=\($0.seen) \($0.items.map(\.takenAt))" }.joined()
         case "greens": return StoryStore.shared.greens
         case "goto": Nav.shared.scrollTo = a; return "ok"
         case "block": usleep(600_000); return "ok"

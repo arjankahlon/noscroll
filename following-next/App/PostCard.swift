@@ -4,9 +4,9 @@ import SwiftUI
 struct PostCard: View, Equatable {
     let post: Post; let width: CGFloat; let bio: String?; let menu: () -> Void
     static func == (a: PostCard, b: PostCard) -> Bool { a.post == b.post && a.width == b.width && a.bio == b.bio }
-    /// The slide on screen, worked out from where the photos really are rather than from iOS's own report of
-    /// it (`scrollPosition`). The dots, the count and the tags all use it.
-    @State private var slide = 0
+    /// The dots, the count, the tags and the videos all go by it.
+    @StateObject private var slides = Slides()
+    private var slide: Int { slides.at }
     @State private var tags = false
     @State private var heart = 0
     @State private var open = false
@@ -17,7 +17,12 @@ struct PostCard: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             top
             media
-            if post.media.count > 1 { dots }
+            if post.media.count > 1 {
+                SlideDots(slides: slides, count: post.media.count) {
+                    guard !Signal.shared.gentle else { return }
+                    Pictures.shared.prefetch(post.media.compactMap { Slide.picture($0, gentle: false) }, max(width, width / post.ratio))
+                }
+            }
             buttons
             words
         }
@@ -58,13 +63,9 @@ struct PostCard: View, Equatable {
                 }
             }
             .scrollTargetLayout()
-            .background(GeometryReader { g in
-                let at = min(post.media.count - 1, max(0, Int((-g.frame(in: .named("slides")).minX / max(1, width)).rounded())))
-                Color.clear.onChange(of: at, initial: true) { _, n in slide = n }
-            })
+            .background { SlidesFinder(slides: slides, count: post.media.count) }
         }
         .scrollTargetBehavior(.paging).scrollDisabled(post.media.count < 2)
-        .coordinateSpace(name: "slides")
         .frame(width: width, height: h).background(.black)
         .overlay(alignment: .topTrailing) {
             if post.media.count > 1 {
@@ -78,11 +79,6 @@ struct PostCard: View, Equatable {
     }
     /// Double tap only ever likes.
     private func like() { heart += 1; HomeStore.shared.setLike(post, true) }
-
-    private var dots: some View {
-        HStack(spacing: 4) { ForEach(post.media.indices, id: \.self) { i in Circle().fill(i == slide ? Color(red: 0, green: 0.58, blue: 0.96) : Color(.systemGray4)).frame(width: 6, height: 6) } }
-            .frame(maxWidth: .infinity).padding(.top, 8)
-    }
 
     private var buttons: some View {
         HStack(spacing: 14) {
@@ -151,11 +147,12 @@ private struct Slide: View {
     let tap: () -> Void; let like: () -> Void
     @ObservedObject private var signal = Signal.shared
     @State private var playing = false
+    /// Smaller pictures on a weak signal.
+    static func picture(_ m: Media, gentle: Bool) -> URL? { m.picture(minWidth: gentle ? 480 : 1080).flatMap { URL(string: $0.url) } }
 
     var body: some View {
         ZStack {
-            // Smaller pictures on a weak signal.
-            Pic(media.picture(minWidth: signal.gentle ? 480 : 1080).flatMap { URL(string: $0.url) }, size: max(width, height), spinner: true)
+            Pic(Self.picture(media, gentle: signal.gentle), size: max(width, height), spinner: true)
                 .frame(width: width, height: height).clipped().accessibilityLabel(media.alt)
             if let v = media.videoURL, let url = URL(string: v) {
                 if playing { FeedVideo(url: url, current: current) } else {

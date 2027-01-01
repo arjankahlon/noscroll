@@ -15,6 +15,10 @@ final class StoryStore: ObservableObject {
     private(set) var people: [StoryPerson] = []
     private var reels: [String: Reel] = [:]
     private var gettingReels = false
+    /// People Instagram only gave the ids of, still to be asked about.
+    private var others: [String] = []
+    /// People kept in the row though Instagram's list has dropped them: when they were last asked about.
+    private var left: [String: Date] = [:]
     /// Stories watched here: pk to when they were posted. Two days is longer than any story lasts.
     private var watched: [String: Int]
     private var opened: [String: [String]]
@@ -65,10 +69,19 @@ final class StoryStore: ObservableObject {
 
     func refresh() async {
         do {
-            let o = try await Instagram.shared.get("/api/v1/feed/reels_tray/")
+            let o = try await Instagram.shared.get("/api/v1/feed/reels_tray/?page_size=300")
             guard let r = StoryPerson.row(o) else { return }
-            people = r
-            let ids = Set(r.map(\.id)).union(guests.values)
+            // Instagram lists 150 people at most and drops ones you've seen for ones you haven't. Everyone
+            // who was in the row stays, until their last story is a day old or turns out to be gone.
+            let listed = Set(r.map(\.id)), now = Int(Date().timeIntervalSince1970)
+            let kept = people.filter { !listed.contains($0.id) && $0.latest > now - 86400 && !isMuted($0.user) }
+            let f = facts
+            people = StoryPerson.add(kept, to: r, seen: f.allSeen)
+            let known = Set(people.map(\.id))
+            let more = StoryPerson.others(o)
+            others = (more + others.filter { !more.contains($0) }).filter { !known.contains($0) }
+            left = Dictionary(kept.map { ($0.id, left[$0.id] ?? .distantPast) }, uniquingKeysWith: { a, _ in a })
+            let ids = known.union(guests.values)
             reels = reels.filter { ids.contains($0.key) }
             loaded = true
             // Seen on another phone: those copies aren't needed.
@@ -90,9 +103,68 @@ final class StoryStore: ObservableObject {
             if need.isEmpty { break }
             guard await getReels(Array(need)) else { break }
         }
+        while !others.isEmpty {
+            let some = Array(others.prefix(20))
+            guard await getReels(some) else { break }
+            others.removeAll(where: some.contains)
+            for id in some { left[id] = Date() }
+            people = StoryPerson.add(some.compactMap { reels[$0].flatMap(StoryPerson.init) }.filter { !isMuted($0.user) }, to: people, seen: facts.allSeen)
+            rebuild()
+        }
+        // The ones Instagram's list has dropped: have they posted more, or taken theirs down? Every half hour.
+        while true {
+            let old = left.filter { $0.value.timeIntervalSinceNow < -1800 }.prefix(20).map(\.key)
+            if old.isEmpty || Signal.shared.gentle { break }
+            guard await getReels(old) else { break }
+            for id in old { left[id] = Date() }
+        }
         keep()
         await keepPictures()
     }
+    // MARK: Everyone you follow
+
+    /// Instagram's row stops at 150 people. The list of who you follow says who has a story up, 25 people
+    /// a page, so it's read through slowly, out of sight, every 3 hours; anyone missing joins the row.
+    /// It stops at the first refusal and leaves it for 6 hours. Cut short, it goes on where it was.
+    private struct Search: Codable { var next: Date; var page: String?; var found: [String]? }
+    private var searching = false
+    func findEveryone(now force: Bool = false) async {
+        let key = "next.everyone", d = UserDefaults.standard, me = Instagram.shared.me
+        var s = d.data(forKey: key).flatMap { try? JSONDecoder().decode(Search.self, from: $0) } ?? Search(next: .distantPast)
+        func save() { s.found = others; d.set(try? JSONEncoder().encode(s), forKey: key) }
+        guard !searching, loaded, !me.isEmpty, force || s.next < Date() else { return }
+        if force { s.page = nil }
+        // Found last time, but the app was closed before they were added.
+        let here = Set(people.map(\.id) + others)
+        others += (s.found ?? []).filter { !here.contains($0) }
+        searching = true
+        defer { searching = false }
+        var pages = 0
+        while pages < 400 {
+            guard !Signal.shared.offline, !Signal.shared.gentle, UIApplication.shared.applicationState != .background else { save(); return }
+            do {
+                let o = try await Instagram.shared.get("/api/v1/friendships/\(me)/following/?count=200" + (s.page.map { "&max_id=" + ($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") } ?? ""))
+                guard let p = StoryPerson.withStories(o, since: Int(Date().timeIntervalSince1970) - 86400) else { throw IGError.refused("no list") }
+                let known = Set(people.map(\.id) + others)
+                others += p.people.filter { !known.contains($0.id) && $0.id != me && !isMuted($0) }.map(\.id)
+                pages += 1
+                if p.next == nil || p.next == s.page { break }
+                s.page = p.next
+                save()
+            } catch IGError.noSignal { save(); return } catch {
+                s = Search(next: Date().addingTimeInterval(6 * 3600)); save()
+                Instagram.shared.log("everyone: stopped after \(pages) pages, \(error)")
+                break
+            }
+            if others.count >= 20 { await fillReels() }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+        if s.next < Date() { s = Search(next: Date().addingTimeInterval(3 * 3600)); save() }
+        await fillReels()
+        save()
+        Instagram.shared.log("everyone: \(pages) pages, \(people.count) people in the row")
+    }
+
     /// Every picture in the row, also for people whose stories aren't saved, so the row looks the same
     /// with no signal. On a weak signal only once you've asked for offline stories.
     private func keepPictures() async {
@@ -122,6 +194,7 @@ final class StoryStore: ObservableObject {
         return true
     }
     nonisolated private static func read(_ o: Obj) async -> [Reel]? { Reel.list(o) }
+    private func isMuted(_ u: Account) -> Bool { AppSettings.shared.mutedAccounts.contains { ($0.id == u.id || $0.username == u.username) && $0.what?.lowercased().contains("stor") == true } }
     func drop(_ userId: String) { people.removeAll { $0.user.id == userId }; rebuild(); keep() }
 
     // MARK: Watching
