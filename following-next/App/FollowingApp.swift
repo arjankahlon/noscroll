@@ -173,7 +173,20 @@ final class Nav: ObservableObject {
 
 @MainActor
 enum Launch {
-    private(set) static var done = false
+    private static var looking = false
+    /// Everyone you follow with a story up, whatever else is going on (downloads can take many minutes).
+    private static func lookForEveryone() {
+        guard !looking else { return }
+        looking = true
+        // The saved list is used until this is in.
+        Task { try? await Task.sleep(nanoseconds: 20_000_000_000); await MutedSync.shared.refresh(); StoryStore.shared.dropMuted() }
+        Task {
+            while true {
+                await StoryStore.shared.findEveryone()
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+        }
+    }
     /// Once, after updating from 1.x: what you've seen and which bios you hid. Its saved stories are
     /// deleted two days later, when the last of them has expired.
     private static func comeFromOldVersion() async {
@@ -193,8 +206,12 @@ enum Launch {
         await comeFromOldVersion()
         async let row: Void = StoryStore.shared.refresh()
         HomeStore.shared.loadMore()
+        // Alongside the row, not after it.
+        lookForEveryone()
         await row
         guard Instagram.shared.signIn == .yes else { return }
+        // Again, now that the row is in: the first time you sign in, or if it turns out people are missing.
+        Task { await StoryStore.shared.findEveryone() }
         // Give the feed the line to itself until its first posts are in.
         for _ in 0..<40 where !HomeStore.shared.feed.ready && !HomeStore.shared.feed.failed { try? await Task.sleep(nanoseconds: 250_000_000) }
         await Instagram.shared.warmUp()
@@ -204,11 +221,6 @@ enum Launch {
         Actions.shared.send()
         // Messages opens at once later, and its page has the unread count.
         if !Signal.shared.gentle, !Signal.shared.offline { _ = Nav.shared.web(.messages) }
-        try? await Task.sleep(nanoseconds: 20_000_000_000)
-        if !Signal.shared.gentle { await MutedSync.shared.refresh() }
-        // After the muted list, so nobody muted comes back this way.
-        await StoryStore.shared.findEveryone()
-        done = true
     }
 }
 
@@ -264,7 +276,7 @@ struct RootView: View {
             for case .page(let p) in nav.over { p.signalReturned() }
         }
         .onChange(of: phase) { _, p in
-            if p == .active { StoryStore.shared.library.dropExpired(); Actions.shared.send(); Task { await StoryStore.shared.resume(); if Launch.done { await StoryStore.shared.findEveryone() } }; nav.makeSpare() }
+            if p == .active { StoryStore.shared.library.dropExpired(); Actions.shared.send(); Task { await StoryStore.shared.resume() }; nav.makeSpare() }
             if p == .background { StoryStore.shared.letGo(); HomeStore.shared.save(); Actions.shared.leavingApp() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in nav.dropSpare() }

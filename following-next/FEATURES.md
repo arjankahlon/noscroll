@@ -8,7 +8,7 @@ Every feature of the current app stays, looking about the same. Only how it work
 button with its states (Loading 3 of 20, N available offline, Offline · N available).
 
 **Everyone's in the row**: Instagram's list stops at 150 people (120 described, 30 as ids). The rest come from the list of who you
-follow, read slowly in the background about 30 s after opening, every 3 hours. Nobody leaves the row before their last story ends.
+follow, read out of sight as the app opens (12 pages at once), every 3 hours (again sooner if the row shrinks; retried after a refusal). Nobody leaves the row before their last story ends.
 
 **Story row**: Instagram's order. Colored ring = something unseen (green: for Close Friends), gray = all seen. Marks: repost
 (wins) or video; red when a download skipped that person. While any are saved: saved and unwatched

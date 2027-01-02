@@ -111,6 +111,41 @@ final class StorySessionTests: XCTestCase {
         XCTAssertNil(StoryPerson.withStories(["users": [Obj]()], since: 10)?.next)
         XCTAssertNil(StoryPerson.withStories(["status": "fail"], since: 10))
     }
+    func testPagesAskedForTogether() {
+        var w = PageWindow(from: nil)!
+        XCTAssertEqual([w.next(), w.next(), w.next()], [0, 25, 50])
+        w.got(25, last: false); XCTAssertEqual(w.start, 0)                  // the first isn't in yet
+        w.got(0, last: false); XCTAssertEqual(w.start, 50)
+        XCTAssertEqual([w.next(), w.next()], [75, 100])
+        w.got(100, last: true); w.got(75, last: true)                       // both past the end
+        XCTAssertNil(w.next()); XCTAssertFalse(w.finished)                  // one before it is still out
+        w.got(50, last: false); XCTAssertTrue(w.finished)
+        // Cut short: on from there. A name that isn't a number: one page at a time.
+        var again = PageWindow(from: "150"); XCTAssertEqual(again?.next(), 150)
+        XCTAssertNil(PageWindow(from: "QVFE"))
+        var s = EveryoneSearch()
+        XCTAssertEqual(s.width(gentle: false), 12); XCTAssertEqual(s.width(gentle: true), 1)
+        s.failed(now: Date()); XCTAssertEqual(s.width(gentle: false), 1)
+        s.finished(now: Date(), row: 9); XCTAssertEqual(s.width(gentle: false), 12)
+    }
+    func testWhenToLookForEveryone() {
+        let t = Date(timeIntervalSince1970: 1_000_000)
+        var s = EveryoneSearch()
+        XCTAssertTrue(s.due(now: t, row: 149))
+        s.page = "50"; s.failed(now: t)
+        XCTAssertEqual(s.page, "50")                                        // goes on from there
+        XCTAssertFalse(s.due(now: t.addingTimeInterval(299), row: 149))
+        XCTAssertTrue(s.due(now: t.addingTimeInterval(300), row: 149))
+        for _ in 0..<9 { s.failed(now: t) }
+        XCTAssertEqual(s.next, t.addingTimeInterval(6 * 3600))
+        s.finished(now: t, row: 229)
+        XCTAssertFalse(s.due(now: t.addingTimeInterval(60), row: 225))
+        XCTAssertTrue(s.due(now: t.addingTimeInterval(60), row: 149))       // people went missing
+        XCTAssertTrue(s.due(now: t.addingTimeInterval(3 * 3600), row: 225))
+        // As 2.0.4 saved it.
+        let old = try? JSONDecoder().decode(EveryoneSearch.self, from: Data(#"{"next":900000000,"page":"25","found":["1"]}"#.utf8))
+        XCTAssertEqual(old?.due(now: t, row: 149), true)
+    }
     func testCloseFriendsRing() {
         var pub = story("1", 1), close = story("2", 2)
         pub.closeFriends = false; close.closeFriends = true

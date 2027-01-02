@@ -97,72 +97,148 @@ final class StoryStore: ObservableObject {
     func fillReels() async {
         guard !gettingReels else { return }
         gettingReels = true
-        defer { gettingReels = false }
+        // The search takes care of the ones it finds itself.
+        if !adding { Task { await addOthers() } }
+        await askForReels()
+        gettingReels = false
+        keep()
+        await keepPictures()
+    }
+    private func askForReels() async {
         while true {
-            let need = people.filter { p in reels[p.id].map { ($0.items.last?.takenAt ?? 0) < p.latest } ?? true }.prefix(20).map(\.id)
+            let need = people.filter { p in reels[p.id].map { ($0.items.last?.takenAt ?? 0) < p.latest } ?? true }.prefix(60).map(\.id)
             if need.isEmpty { break }
-            guard await getReels(Array(need)) else { break }
-        }
-        while !others.isEmpty {
-            let some = Array(others.prefix(20))
-            guard await getReels(some) else { break }
-            others.removeAll(where: some.contains)
-            for id in some { left[id] = Date() }
-            people = StoryPerson.add(some.compactMap { reels[$0].flatMap(StoryPerson.init) }.filter { !isMuted($0.user) }, to: people, seen: facts.allSeen)
-            rebuild()
+            guard await getMany(need) else { break }
         }
         // The ones Instagram's list has dropped: have they posted more, or taken theirs down? Every half hour.
         while true {
-            let old = left.filter { $0.value.timeIntervalSinceNow < -1800 }.prefix(20).map(\.key)
+            let old = left.filter { $0.value.timeIntervalSinceNow < -1800 }.prefix(60).map(\.key)
             if old.isEmpty || Signal.shared.gentle { break }
-            guard await getReels(old) else { break }
+            guard await getMany(old) else { break }
             for id in old { left[id] = Date() }
         }
-        keep()
-        await keepPictures()
     }
     // MARK: Everyone you follow
 
     /// Instagram's row stops at 150 people. The list of who you follow says who has a story up, 25 people
-    /// a page, so it's read through slowly, out of sight, every 3 hours; anyone missing joins the row.
-    /// It stops at the first refusal and leaves it for 6 hours. Cut short, it goes on where it was.
-    private struct Search: Codable { var next: Date; var page: String?; var found: [String]? }
+    /// a page, so it's read through out of sight as the app opens, every 3 hours; anyone missing joins the row.
+    /// Called every 15 s: it does nothing until it's due, and cut short, it goes on where it was.
     private var searching = false
+    private var collecting = false
     func findEveryone(now force: Bool = false) async {
         let key = "next.everyone", d = UserDefaults.standard, me = Instagram.shared.me
-        var s = d.data(forKey: key).flatMap { try? JSONDecoder().decode(Search.self, from: $0) } ?? Search(next: .distantPast)
+        var s = d.data(forKey: key).flatMap { try? JSONDecoder().decode(EveryoneSearch.self, from: $0) } ?? EveryoneSearch()
         func save() { s.found = others; d.set(try? JSONEncoder().encode(s), forKey: key) }
-        guard !searching, loaded, !me.isEmpty, force || s.next < Date() else { return }
-        if force { s.page = nil }
-        // Found last time, but the app was closed before they were added.
-        let here = Set(people.map(\.id) + others)
-        others += (s.found ?? []).filter { !here.contains($0) }
+        guard !searching, !me.isEmpty, canAsk else { return }
         searching = true
         defer { searching = false }
-        var pages = 0
-        while pages < 400 {
-            guard !Signal.shared.offline, !Signal.shared.gentle, UIApplication.shared.applicationState != .background else { save(); return }
-            do {
-                let o = try await Instagram.shared.get("/api/v1/friendships/\(me)/following/?count=200" + (s.page.map { "&max_id=" + ($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") } ?? ""))
-                guard let p = StoryPerson.withStories(o, since: Int(Date().timeIntervalSince1970) - 86400) else { throw IGError.refused("no list") }
-                let known = Set(people.map(\.id) + others)
-                others += p.people.filter { !known.contains($0.id) && $0.id != me && !isMuted($0) }.map(\.id)
-                pages += 1
-                if p.next == nil || p.next == s.page { break }
-                s.page = p.next
-                save()
-            } catch IGError.noSignal { save(); return } catch {
-                s = Search(next: Date().addingTimeInterval(6 * 3600)); save()
-                Instagram.shared.log("everyone: stopped after \(pages) pages, \(error)")
-                break
-            }
-            if others.count >= 20 { await fillReels() }
-            try? await Task.sleep(nanoseconds: 700_000_000)
+        // Found before, but the app was closed or the signal went before they were added.
+        queue(s.found ?? [])
+        guard force || s.due(now: Date(), row: people.count) else {
+            if loaded, !others.isEmpty { await addOthers(); save() }
+            return
         }
-        if s.next < Date() { s = Search(next: Date().addingTimeInterval(3 * 3600)); save() }
-        await fillReels()
-        save()
-        Instagram.shared.log("everyone: \(pages) pages, \(people.count) people in the row")
+        collecting = true
+        defer { collecting = false }
+        if force { s.page = nil }
+        Instagram.shared.log("everyone: from \(s.page ?? "the start"), \(people.count) in the row")
+        // Their stories are asked for while the next pages come in.
+        Task { await addOthers() }
+        do {
+            let width = s.width(gentle: Signal.shared.gentle)
+            if width > 1, let w = PageWindow(from: s.page) {
+                try await readPages(me, w, atOnce: width) { s.page = $0; save() }
+            } else {
+                for _ in 0..<400 {
+                    let next = try await followedWithStories(me, from: s.page)
+                    if next == nil || next == s.page { break }
+                    s.page = next; save()
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+            // The row itself can be later than all of that.
+            for _ in 0..<400 where !loaded { try? await Task.sleep(nanoseconds: 50_000_000) }
+            guard loaded, me == Instagram.shared.me else { save(); return }
+        } catch IGError.noSignal { save(); return } catch IGError.signedOut { return } catch {
+            s.failed(now: Date()); save()
+            Instagram.shared.log("everyone: stopped at \(s.page ?? "the start"), \(error)")
+            return
+        }
+        collecting = false
+        await addOthers()
+        s.finished(now: Date(), row: people.count); save()
+        Instagram.shared.log("everyone: done, \(people.count) people in the row")
+        keep()
+        Task { await fillReels(); await keepPictures() }
+    }
+    private var canAsk: Bool { !Signal.shared.offline && UIApplication.shared.applicationState != .background }
+    private func queue(_ ids: [String]) {
+        let known = Set(people.map(\.id) + others)
+        others += ids.filter { !known.contains($0) }
+    }
+    /// The rest of the list, several pages at once: as soon as one is in, the next goes out.
+    private func readPages(_ me: String, _ from: PageWindow, atOnce: Int, reached: @escaping (String) -> Void) async throws {
+        var w = from
+        try await withThrowingTaskGroup(of: (Int, String?).self) { g in
+            func ask(_ n: Int?) {
+                guard let n else { return }
+                g.addTask { @MainActor in
+                    let p = n == 0 ? nil : String(n)
+                    // One that hangs is asked for once more, rather than holding up the rest.
+                    do { return (n, try await self.followedWithStories(me, from: p, seconds: 3)) }
+                    catch IGError.noSignal { return (n, try await self.followedWithStories(me, from: p)) }
+                }
+            }
+            for _ in 0..<atOnce { ask(w.next()) }
+            while let (n, next) = try await g.next() {
+                // Named some other way from now on: one at a time does work then.
+                if let next, Int(next) == nil { throw IGError.refused("page \(next)") }
+                w.got(n, last: next == nil)
+                if w.start > 0 { reached(String(w.start)) }
+                if w.finished { g.cancelAll(); return }
+                if n > 400 * PageWindow.size { throw IGError.refused("no end") }
+                if canAsk { ask(w.next()) }
+            }
+            throw IGError.noSignal   // left the app, or no signal
+        }
+    }
+    /// One page of who you follow: those with a story up join the queue. Gives the next page's name.
+    private func followedWithStories(_ me: String, from page: String?, seconds: Double = 25) async throws -> String? {
+        let o = try await Instagram.shared.get("/api/v1/friendships/\(me)/following/?count=200" + (page.map { "&max_id=" + ($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") } ?? ""), seconds: seconds)
+        guard let p = StoryPerson.withStories(o, since: Int(Date().timeIntervalSince1970) - 86400) else { throw IGError.refused("no list") }
+        queue(p.people.filter { $0.id != me && !isMuted($0) }.map(\.id))
+        return p.next
+    }
+
+    /// The people in the queue join the row once their stories are in: 20 a request, six requests at once.
+    /// While the search is still finding people it stays on, and sends mostly full requests.
+    private var adding = false
+    private var addFailed = false
+    private var asking: Set<String> = []
+    private func addOthers() async {
+        while adding { try? await Task.sleep(nanoseconds: 50_000_000) }
+        adding = true; addFailed = false
+        defer { adding = false }
+        while true {
+            var free = others.filter { !asking.contains($0) }
+            while loaded, !addFailed, asking.count < (Signal.shared.gentle ? 20 : 120), free.count >= (!collecting ? 1 : asking.isEmpty ? 5 : 20) {
+                let some = Array(free.prefix(20))
+                free.removeFirst(some.count)
+                asking.formUnion(some)
+                Task {
+                    if await getReels(some) {
+                        others.removeAll(where: some.contains)
+                        for id in some { left[id] = Date() }
+                        people = StoryPerson.add(some.compactMap { reels[$0].flatMap(StoryPerson.init) }.filter { !isMuted($0.user) }, to: people, seen: facts.allSeen)
+                        rebuild()
+                    } else { addFailed = true }
+                    asking.subtract(some)
+                }
+            }
+            if asking.isEmpty, addFailed || !collecting { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        keep()
     }
 
     /// Every picture in the row, also for people whose stories aren't saved, so the row looks the same
@@ -177,10 +253,19 @@ final class StoryStore: ObservableObject {
     static func cover(_ g: Stack) -> Stack.Member {
         g.members.first { $0.username == PlainCopies.shared.name(g.code) } ?? g.members.first { $0.item.extras.isEmpty && !$0.item.isVideo } ?? g.members[0]
     }
+    /// Up to three requests of 20 people at once.
+    private func getMany(_ ids: [String]) async -> Bool {
+        let asked = stride(from: 0, to: ids.count, by: 20).map { i in Task { await getReels(Array(ids[i..<min(i + 20, ids.count)])) } }
+        var all = true
+        for t in asked where !(await t.value) { all = false }
+        return all
+    }
     @discardableResult
     private func getReels(_ ids: [String]) async -> Bool {
         guard let o = try? await Instagram.shared.ask(.reels, ["reel_ids_arr": ids, "is_highlight": false, "media_id": NSNull()]),
               let list = await Self.read(o) else { return false }
+        // Nothing at all for this many people is Instagram not answering, not all of them taking theirs down.
+        if list.isEmpty && ids.count >= 5 { return false }
         for r in list {
             reels[r.id] = r
             if let i = people.firstIndex(where: { $0.id == r.id }) {
@@ -195,6 +280,8 @@ final class StoryStore: ObservableObject {
     }
     nonisolated private static func read(_ o: Obj) async -> [Reel]? { Reel.list(o) }
     private func isMuted(_ u: Account) -> Bool { AppSettings.shared.mutedAccounts.contains { ($0.id == u.id || $0.username == u.username) && $0.what?.lowercased().contains("stor") == true } }
+    /// The muted list was just read again.
+    func dropMuted() { let n = people.count; people.removeAll { isMuted($0.user) }; if people.count != n { rebuild(); keep() } }
     func drop(_ userId: String) { people.removeAll { $0.user.id == userId }; rebuild(); keep() }
 
     // MARK: Watching
@@ -406,7 +493,7 @@ final class StoryStore: ObservableObject {
     private func saveStories() async {
         finding = true; problem = nil; rebuild()
         await refresh()
-        while gettingReels { try? await Task.sleep(nanoseconds: 200_000_000) }
+        while gettingReels || !asking.isEmpty { try? await Task.sleep(nanoseconds: 200_000_000) }
         await fillReels()
         let list = facts.toSave()
         finding = false

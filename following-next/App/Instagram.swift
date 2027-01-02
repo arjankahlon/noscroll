@@ -10,7 +10,8 @@ final class Instagram: NSObject, ObservableObject {
     static let shared = Instagram()
     enum SignIn { case unknown, yes, no }
     @Published private(set) var signIn: SignIn = .unknown
-    private(set) var me = ""
+    /// Your account's id, kept so that it's known before the first answer.
+    private(set) var me = UserDefaults.standard.string(forKey: "next.me") ?? "" { didSet { if me != oldValue { UserDefaults.standard.set(me, forKey: "next.me") } } }
     let web: WKWebView
     private static let home = URL(string: "https://www.instagram.com/robots.txt")!
 
@@ -124,8 +125,8 @@ final class Instagram: NSObject, ObservableObject {
     private static let appHeaders = ["x-ig-app-id": "936619743392459", "x-requested-with": "XMLHttpRequest"]
 
     /// One of Instagram's plain addresses (/api/v1/...).
-    func get(_ path: String) async throws -> Obj {
-        let text = try await fetch(path, headers: Self.appHeaders)
+    func get(_ path: String, seconds: Double = 25) async throws -> Obj {
+        let text = try await fetch(path, headers: Self.appHeaders, seconds: seconds)
         guard let o = await Self.parse(text) else { throw IGError.refused(String(text.prefix(160))) }
         return o
     }
