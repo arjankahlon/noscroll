@@ -57,6 +57,12 @@ enum DebugHooks {
         // Really saves (private, undone with "unsave"): the one thing a debug copy can be told to send.
         case "save", "unsave":
             do { let o = try await DryRun.$off.withValue(true) { try await Instagram.shared.ask(p[0] == "save" ? .save : .unsave, ["input": ["client_mutation_id": "7", "media_id": a]]) }; return JSONText.string(o) } catch { return "\(error)" }
+        // mutestory|unmute <username>: really (private, undone with the other). muted: what Instagram says.
+        case "muted": return "\(String(describing: await HomeStore.shared.muted(a)))"
+        case "mutestory", "unmute":
+            guard let now = await HomeStore.shared.muted(a) else { return "no answer" }
+            return await DryRun.$off.withValue(true) { p[0] == "unmute" ? "\(await HomeStore.shared.unmute(now))" : "\(await HomeStore.shared.mute(Account(id: now.id, username: a), posts: false, story: true))" }
+        case "captions": return HomeStore.shared.feeds.values.flatMap { $0.fresh + $0.earlier }.map { "\($0.user.username) \($0.code.prefix(11)) per photo: \($0.captionPerPhoto) \($0.media.map { $0.caption ?? "-" })" }.joined(separator: "\n")
         // who: how many are in the row, and any named here. reel <id>: what Instagram says someone has up.
         case "who": let s = StoryStore.shared; return "row \(s.people.count), seen last \(s.people.suffix(5).map { "\($0.user.username) \($0.seen >= $0.latest)" }), " + s.people.filter { !a.isEmpty && $0.user.username.contains(a) }.map { "\($0.user.username) seen=\($0.seen) latest=\($0.latest)" }.joined(separator: ", ")
         case "everyone": Task { await StoryStore.shared.findEveryone(now: true) }; return "ok"

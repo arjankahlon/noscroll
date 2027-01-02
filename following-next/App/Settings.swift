@@ -41,10 +41,14 @@ final class AppSettings: ObservableObject {
             Item(key: "storyCount", title: "\"Stories seen\" counter", detail: ""),
             Item(key: "offlineStories", title: "Allow offline stories", detail: "Tap to temporarily cache photo-only stories for offline viewing. Upon re-connecting, views, likes, and replies are synced to Instagram & cache is cleared"),
             Item(key: "sharedPosts", title: "Condense stories reposted by 3+ people", detail: ""),
-            Item(key: "tagsBelow", title: "Show tags at bottom of stories", detail: "People tagged where you can't see it. Tap visible tags and posts on the story itself."),
+            Item(key: "tagsBelow", title: "Show tags at bottom of all stories", detail: "People tagged where you can't see it. Tap visible tags and posts on the story itself."),
             Item(key: "bios", title: "Bios next to names", detail: "For private accounts, and public ones under the limit below."),
             Item(key: "oldDates", title: "Red dates on older posts", detail: "Bold red date on posts at least this many days old."),
             Item(key: "hideLikedEarlier", title: "Don't show posts you've already liked", detail: "Below the caught-up checkmark."),
+        ]),
+        ("Follows you back", [
+            Item(key: "followsStory", title: "Show in story menu", detail: "Whether they follow you, under their name in the menu on a story."),
+            Item(key: "followsProfile", title: "Show on profiles", detail: "The same, at the top of their profile."),
         ]),
         ("Search", [
             Item(key: "explorePage", title: "Enable Explore page", detail: "When off, the Search button goes straight to the search bar without showing the Explore page. Tap Cancel there to see Explore anyway.", defaultOn: false),
@@ -86,9 +90,9 @@ final class AppSettings: ObservableObject {
         if let data = try? JSONEncoder().encode(mutedAccounts) { d.set(data, forKey: "settings.mutedAccounts") }
     }
 
-    func setMuted(id: String, username: String, muted: Bool) {
-        mutedAccounts.removeAll { $0.id == id }
-        if muted { mutedAccounts.insert(MutedAccount(id: id, username: username), at: 0) }
+    func setMuted(id: String, username: String, posts: Bool, story: Bool) {
+        mutedAccounts.removeAll { $0.username == username || (!id.isEmpty && $0.id == id) }
+        if posts || story { mutedAccounts.insert(MutedAccount(id: id, username: username, what: posts && story ? "Posts and story muted" : posts ? "Posts muted" : "Story muted"), at: 0) }
         if let data = try? JSONEncoder().encode(mutedAccounts) { d.set(data, forKey: "settings.mutedAccounts") }
     }
 
@@ -145,8 +149,8 @@ final class AppSettings: ObservableObject {
     func binding(_ key: String) -> Binding<Bool> {
         Binding(get: { self.isOn(key) }, set: {
             self.switches[key] = $0
-            // Only the story viewer reads this one: no page has to load again for it.
-            if key == "tagsBelow" { self.d.set($0, forKey: "settings.tagsBelow") } else { self.save() }
+            // Only the story viewer reads these: no page has to load again for them.
+            if ["tagsBelow", "followsStory"].contains(key) { self.d.set($0, forKey: "settings." + key) } else { self.save() }
         })
     }
 
@@ -165,8 +169,10 @@ final class AppSettings: ObservableObject {
     /// The NoScroll engine's own switches. Explore is never blocked: "Enable Explore page" only
     /// decides whether the Search button opens Explore or the search bar (Tab.start),
     /// and Cancel on the search bar always leads to Explore.
+    /// Ads and suggestions are off too: they were for Instagram's home feed, which isn't shown anywhere. On a post you
+    /// opened they only did harm: one taken with Meta glasses links to their shop, and was hidden as an ad.
     var engineSettingsJSON: String {
-        "{\"instagram.explore-route\": false, \"instagram.explore-tab\": false, \"instagram.search-grid\": false}"
+        "{\"instagram.sponsored\": false, \"instagram.suggested-posts\": false, \"instagram.explore-route\": false, \"instagram.explore-tab\": false, \"instagram.search-grid\": false}"
     }
 
     /// What the pages read: `window.__FL = {...}`.
@@ -456,9 +462,9 @@ struct MutedAccountsView: View {
         busy.insert(account.id)
         failed.remove(account.id)
         Task {
-            let ok = await HomeStore.shared.unmute(account.id)
+            let ok = await HomeStore.shared.unmute(account)
             busy.remove(account.id)
-            if ok { settings.setMuted(id: account.id, username: account.username, muted: false) } else { failed.insert(account.id) }
+            if !ok { failed.insert(account.id) }
         }
     }
 }

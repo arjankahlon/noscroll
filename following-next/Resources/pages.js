@@ -21,17 +21,28 @@
   })();
 
   // Instagram's own account actions (the same requests its site sends).
-  var HEAD = { 'x-ig-app-id': '936619743392459', 'x-requested-with': 'XMLHttpRequest' };
-  function igGet(path) { return fetch(path, { credentials: 'include', headers: HEAD }).then(function (r) { return r.json(); }); }
-  function igAction(path, fields) {
-    return fetch(path, { method: 'POST', credentials: 'include', headers: Object.assign({ 'content-type': 'application/x-www-form-urlencoded',
-      'x-csrftoken': cookie('csrftoken'), 'x-instagram-ajax': '1' }, HEAD), body: new URLSearchParams(fields).toString() })
-      .then(function (r) { return r.json(); }).then(function (j) { if (!j || j.status !== 'ok') throw new Error('refused'); return j; });
-  }
-  function reportMuted(id, username, muted) { post({ type: 'muted', id: id, username: username, muted: muted }); }
-  function userIdOf(username) {
-    return igGet('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(username))
-      .then(function (j) { return String((((j || {}).data || {}).user || {}).id || ''); });
+  // A "Mute account" row in one of Instagram's menus. The app asks Instagram and does the muting.
+  var muteRow = null;
+  window.__flMute = function (r) { if (muteRow && muteRow.username === r.username) muteRow.answer(r); };
+  function makeMuteRow(row, leaf, username) {
+    var muted = null, busy = false;
+    leaf.textContent = 'Mute account';
+    muteRow = { username: username, answer: function (r) {
+      if (!busy) { if (r.ok) { muted = r.muted; leaf.textContent = muted ? 'Unmute account' : 'Mute account'; } return; }
+      busy = false;
+      if (!r.ok) { leaf.textContent = "Couldn't do that, try again"; return; }
+      muted = r.muted;
+      leaf.textContent = muted ? 'Muted' : 'Unmuted';
+      setTimeout(function () { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true })); }, 700);
+    } };
+    post({ type: 'muteState', username: username });
+    row.__flTap = function () {
+      if (busy) return;
+      busy = true;
+      leaf.textContent = muted ? 'Unmuting…' : 'Muting…';
+      post({ type: 'mute', username: username, on: !muted });
+    };
+    row.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); row.__flTap(); }, true);
   }
 
   // Instagram's home page has no place here: a tab goes back to its start, an opened page closes.
@@ -816,48 +827,170 @@
     }
     if (btn.style.top !== top + 'px') btn.style.top = top + 'px';
   }
+  // Whose profile this page is ('' for any other page, and for your own).
+  function profileOf() {
+    var mm = /^\/([A-Za-z0-9._]+)\/?(?:(?:reels|reposts|tagged)\/?)?$/.exec(location.pathname);
+    var who = mm && !RESERVED.test(mm[1]) ? mm[1].toLowerCase() : '';
+    if (!who || who === window.__FL_ME || document.querySelector('main header a[href="/accounts/edit/"]')) return '';
+    return who;
+  }
+  // Someone's profile: no bar with their name at the top (it's right below), and everything moves up into its
+  // place. The app puts its own Back button there.
+  var profileTop = null;
+  function profileTopStep() {
+    var on = !!profileOf();
+    // Your own tab, before the app knows your name: only once it's clear the page isn't yours.
+    if (on && TAB === 'profile' && !window.__FL_ME && !document.querySelector('main header h2')) on = false;
+    if (on === profileTop) return;
+    profileTop = on;
+    document.documentElement.classList.toggle('fl-profile', on);
+    post({ type: 'profileTop', on: on });
+  }
+  (function () {
+    var st = document.createElement('style');
+    st.textContent = 'html.fl-profile nav:has(header h1){display:none!important}html.fl-profile main header{margin-top:' + (11 + (window.__FL_TOP || 0)) + 'px!important}';
+    (document.head || document.documentElement).appendChild(st);
+  })();
+
+  // Whether they follow you, after the "..." next to their name. It floats there, so nothing on the page moves.
+  // "Back" only if you follow them (the page's own button says).
+  var follows = {}, followsAsked = {};
+  window.__flFollows = function (r) { follows[r.username] = r; followsStep(); };
+  function followsStep() {
+    if (!S('followsProfile')) return;
+    var line = document.getElementById('fl-follows');
+    var who = profileOf(), head = who && document.querySelector('main header'), name = head && head.querySelector('h2');
+    if (!name || name.textContent.trim().toLowerCase().indexOf(who) !== 0) { if (line) line.remove(); return; }
+    if (!followsAsked[who]) { followsAsked[who] = Date.now(); post({ type: 'follows', username: who }); setTimeout(followsStep, 2050); }
+    var r = follows[who], words = '', wheel = !r && Date.now() - followsAsked[who] < 2000;
+    if (r && typeof r.yes === 'boolean') {
+      var mine = r.youFollow;
+      [].forEach.call(head.querySelectorAll('button, [role="button"]'), function (b) {
+        var t = (b.textContent || '').trim();
+        if (/^Following/.test(t)) mine = true; else if (/^Follow( back)?$/i.test(t)) mine = false;
+      });
+      words = (r.yes ? 'Follows you' : "Doesn't follow you") + (mine ? ' back' : '');
+    }
+    if (!words && !wheel) { if (line) line.remove(); return; }
+    var main = document.querySelector('main');
+    if (!line || line.parentNode !== main) {
+      if (line) line.remove();
+      line = el('div');
+      line.id = 'fl-follows';
+      line.style.cssText = 'position:absolute;left:0;top:0;width:max-content;font-weight:600;pointer-events:none';
+      main.appendChild(line);
+    }
+    // The "..." is the one with three circles on the name's line.
+    var n = name.getBoundingClientRect(), mid = n.top + n.height / 2, after = n.right;
+    [].forEach.call(head.querySelectorAll('svg'), function (v) {
+      var b = v.getBoundingClientRect();
+      if (b.width && Math.abs(b.top + b.height / 2 - mid) < 10 && b.left >= n.right - 1) after = Math.max(after, b.right);
+    });
+    var want = (words || 'wheel') + Math.round(after) + ',' + Math.round(n.left) + ',' + window.innerWidth;
+    if (line.__want !== want) {
+      line.__want = want;
+      line.textContent = words;
+      line.style.color = r && r.yes ? '#29a64d' : '#ff3b30';
+      if (!words) {
+        var w = el('span');
+        w.style.cssText = 'display:block;width:12px;height:12px;box-sizing:border-box;border:2px solid var(--fl-muted);border-top-color:transparent;border-radius:50%';
+        w.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(360deg)' }], { duration: 800, iterations: Infinity });
+        line.appendChild(w);
+      }
+      // On one line if there's room, else a little smaller, else on two. After a very long name: under it.
+      var room = window.innerWidth - 12 - (after + 8), two = words.replace(/ (you.*)$/, '\n$1');
+      line.__under = ![[words, 13, 16], [words, 12, 16], [two, 11, 13]].some(function (o) {
+        if (words) line.textContent = o[0];
+        line.style.whiteSpace = 'pre'; line.style.fontSize = o[1] + 'px'; line.style.lineHeight = o[2] + 'px';
+        return line.getBoundingClientRect().width <= room;
+      });
+      if (line.__under && words) { line.textContent = words; line.style.fontSize = '12px'; line.style.lineHeight = '14px'; }
+    }
+    var at = line.getBoundingClientRect();
+    var dx = Math.round(line.__under ? n.left - at.left : after + 8 - at.left), dy = Math.round(line.__under ? n.bottom + 3 - at.top : mid - at.height / 2 - at.top);
+    if (dx) line.style.left = (parseInt(line.style.left, 10) || 0) + dx + 'px';
+    if (dy) line.style.top = (parseInt(line.style.top, 10) || 0) + dy + 'px';
+  }
+
+  // A post with a different caption for each photo: Instagram's site shows all of them in a row. The app
+  // asks which belongs to which, and only the one of the photo on screen is shown.
+  var captions = {}, captionNow = null;
+  window.__flCaptions = function (r) { captions[r.code] = r.list; captionStep(); };
+  function captionUndo() {
+    captionNow.hid.forEach(function (e) { e.style.removeProperty('display'); });
+    captionNow.own.remove();
+    captionNow = null;
+  }
+  // Where the caption stands: the box that also has the author's name before it.
+  function captionBox(art, first) {
+    var w = document.createTreeWalker(art, NodeFilter.SHOW_TEXT), n;
+    while (first && (n = w.nextNode())) {
+      if (n.textContent.trim().indexOf(first) !== 0) continue;
+      for (var e = n.parentElement; e && e !== art; e = e.parentElement) {
+        var name = e.querySelector('a[href^="/"]');
+        if (!name || !name.textContent.trim() || name.compareDocumentPosition(n) !== Node.DOCUMENT_POSITION_FOLLOWING) continue;
+        var kids = [].slice.call(e.children), i = kids.findIndex(function (c) { return c.contains(name); });
+        if (i >= 0 && !kids[i].contains(n)) return { box: e, hide: kids.slice(i + 1) };
+      }
+    }
+    return null;
+  }
+  function captionStep() {
+    var mm = /^(?:\/[A-Za-z0-9._]+)?\/p\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname), code = mm && mm[1];
+    if (captionNow && (captionNow.code !== code || !captionNow.own.isConnected)) captionUndo();
+    var art = code && document.querySelector('main article');
+    if (!art) return;
+    var strip = [].filter.call(art.querySelectorAll('div'), function (e) { return e.clientWidth > 200 && e.scrollWidth > e.clientWidth * 1.5; })[0];
+    if (!strip) return;
+    if (!(code in captions)) { captions[code] = null; post({ type: 'captions', code: code }); return; }
+    var list = captions[code];
+    if (!list) return;
+    if (!captionNow) {
+      var f = captionBox(art, (list.filter(Boolean)[0] || '').split('\n')[0].trim().slice(0, 12));
+      if (!f) return;
+      f.hide.forEach(function (c) { c.style.setProperty('display', 'none', 'important'); });
+      var own = document.createElement('span');
+      own.className = 'fl-caption';
+      own.style.cssText = 'white-space:pre-line;font-size:14px;line-height:18px;overflow-wrap:anywhere';
+      f.box.appendChild(own);
+      captionNow = { code: code, own: own, hid: f.hide, at: -1 };
+    }
+    var at = Math.max(0, Math.min(list.length - 1, Math.round(strip.scrollLeft / strip.clientWidth)));
+    if (at === captionNow.at) return;
+    captionNow.at = at;
+    captionNow.own.textContent = '';
+    // Names and hashtags stay links.
+    (' ' + list[at]).split(/(@[\w.]*\w|#[\p{L}\p{N}_]+)/u).forEach(function (t, i) {
+      if (i % 2 === 0) { captionNow.own.appendChild(document.createTextNode(t)); return; }
+      var a = document.createElement('a');
+      a.href = t[0] === '@' ? '/' + t.slice(1) + '/' : '/explore/tags/' + encodeURIComponent(t.slice(1)) + '/';
+      a.textContent = t;
+      a.style.color = 'rgb(var(--ig-link))';
+      captionNow.own.appendChild(a);
+    });
+  }
+  document.addEventListener('scroll', function (e) { if (captionNow && e.target !== document) captionStep(); }, true);
+
   // Someone's profile, their "..." menu: Instagram's "Embed" row becomes "Mute account" /
   // "Unmute account" (their posts and stories), checked with Instagram when the menu opens.
-  var RESERVED = /^(explore|direct|accounts|p|reel|reels|stories|about|legal|developer|web|challenge|emails|session|notifications)$/;
+  var RESERVED = /^(explore|direct|accounts|p|reel|reels|stories|about|legal|developer|web|challenge|emails|session|notifications|your_activity|create|archive|ads|settings)$/;
   function profileMenuStep() {
     var mm = /^\/([A-Za-z0-9._]+)\/?$/.exec(location.pathname);
     if (!mm || RESERVED.test(mm[1])) return;
     var dialog = document.querySelector('[role="dialog"]');
     if (!dialog || dialog.querySelector('.fl-mute-row')) return;
-    var embed = [].filter.call(dialog.querySelectorAll('button, [role="button"]'), function (b) {
-      return (b.textContent || '').trim() === 'Embed';
-    })[0];
-    if (!embed) return;
+    var items = [].filter.call(dialog.querySelectorAll('button, [role="button"], [role="menuitem"]'), function (b) { return !b.querySelector('button, [role="button"], [role="menuitem"]'); });
+    function item(t) { return items.filter(function (b) { return (b.textContent || '').trim() === t; })[0]; }
+    // Instagram took "Embed" away from some menus (January 2027): then it goes above "About this account".
+    var embed = item('Embed'), model = embed || item('About this account');
+    if (!model || !(embed || item('Report'))) return;
     var username = mm[1].toLowerCase();
-    var id = '';
-    // A copy without Instagram's own Embed action.
-    var row = embed.cloneNode(true);
+    // A copy, without Instagram's own action.
+    var row = model.cloneNode(true), label = model.textContent.trim();
     row.classList.add('fl-mute-row');
-    embed.parentNode.replaceChild(row, embed);
-    var leaf = [].filter.call(row.querySelectorAll('*'), function (e) { return e.childElementCount === 0 && e.textContent.trim() === 'Embed'; })[0] || row;
-    var muted = null;
-    leaf.textContent = 'Mute account';
-    userIdOf(username).then(function (x) { id = x; return igGet('/api/v1/friendships/show/' + id + '/'); }).then(function (j) {
-      muted = !!(j && (j.muting || j.is_muting_reel));
-      leaf.textContent = muted ? 'Unmute account' : 'Mute account';
-    }, function () { muted = false; });
-    row.__flTap = function () {
-      if (row.__busy || !id) return;
-      row.__busy = true;
-      var on = !muted;
-      leaf.textContent = on ? 'Muting…' : 'Unmuting…';
-      igAction('/api/v1/friendships/' + (on ? 'mute' : 'unmute') + '_posts_or_story_from_follow/',
-        { target_posts_author_id: id, target_reel_author_id: id }).then(function () {
-        muted = on;
-        reportMuted(id, mm[1], on);
-        leaf.textContent = on ? 'Muted' : 'Unmuted';
-        setTimeout(function () {
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
-        }, 700);
-      }, function () { leaf.textContent = "Couldn't do that, try again"; })
-        .then(function () { row.__busy = false; });
-    };
-    row.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); row.__flTap(); }, true);
+    if (embed) embed.parentNode.replaceChild(row, embed); else model.parentNode.insertBefore(row, model);
+    var leaf = [].filter.call(row.querySelectorAll('*'), function (e) { return e.childElementCount === 0 && e.textContent.trim() === label; })[0] || row;
+    makeMuteRow(row, leaf, username);
   }
 
   // A story's "..." menu (Instagram's viewer, from the row or a profile): "Mute account" /
@@ -878,36 +1011,13 @@
     var row = model.cloneNode(true);   // a copy: none of Instagram's own action
     row.classList.add('fl-mute-row');
     var leaf = [].filter.call(row.querySelectorAll('*'), function (e) { return e.childElementCount === 0 && e.textContent.trim(); })[0] || row;
-    leaf.textContent = 'Mute account';
     (cancel || model).parentNode.insertBefore(row, cancel || model.nextSibling);
-    var id = '', muted = null;
-    var ready = userIdOf(username).then(function (x) { return id = x; })
-      .then(function (uid) { return uid ? igGet('/api/v1/friendships/show/' + uid + '/') : null; })
-      .then(function (j) { muted = !!(j && (j.muting || j.is_muting_reel)); leaf.textContent = muted ? 'Unmute account' : 'Mute account'; },
-        function () { muted = false; });
-    row.__flTap = function () {
-      if (row.__busy || !id) return;
-      row.__busy = true;
-      var on = !muted;
-      leaf.textContent = on ? 'Muting…' : 'Unmuting…';
-      igAction('/api/v1/friendships/' + (on ? 'mute' : 'unmute') + '_posts_or_story_from_follow/',
-        { target_posts_author_id: id, target_reel_author_id: id }).then(function () {
-        muted = on;
-        reportMuted(id, sm[1], on);
-        leaf.textContent = on ? 'Muted' : 'Unmuted';
-        setTimeout(function () {
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
-        }, 700);
-      }, function () { leaf.textContent = "Couldn't do that, try again"; })
-        .then(function () { row.__busy = false; });
-    };
-    row.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); row.__flTap(); }, true);
-    void ready;
+    makeMuteRow(row, leaf, username);
   }
   /* ---------- run ---------- */
   var queued = false, last = 0;
   var STEPS = [homeStep, storyRouteStep, ringStep, routeMarkStep, hideBottomBar, hideAppPrompts, focusSearch, shareStep, shareAppsStep, ownProfileLookStep, feedbackDmStep,
-    inboxBackStep, profileMenuStep, storyMenuStep, speedButtonStep];
+    inboxBackStep, profileTopStep, followsStep, captionStep, profileMenuStep, storyMenuStep, speedButtonStep];
   if (TAB === 'messages') STEPS.push(dmBadgeStep);
   function run() {
     queued = false; last = Date.now();
@@ -917,7 +1027,8 @@
   }
   function queue() { if (queued) return; queued = true; setTimeout(run, Math.max(120, 300 - (Date.now() - last))); }
   run();
-  new MutationObserver(queue).observe(document.documentElement, { childList: true, subtree: true });
+  // The profile's top is set right away, so it isn't seen moving.
+  new MutationObserver(function () { try { profileTopStep(); } catch (e) {} queue(); }).observe(document.documentElement, { childList: true, subtree: true });
   window.addEventListener('popstate', queue);
   // Things that change without the page changing (a video starting, a slow menu): now and then.
   setInterval(function () { if (!document.hidden) queue(); }, 2000);

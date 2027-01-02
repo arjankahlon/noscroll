@@ -273,7 +273,7 @@ struct StoryViewer: View {
                         }.accessibilityLabel("Leave unseen").accessibilityValue(view == .wontTell ? "On" : "Off")
                     }
                     if signal.offline, store.library.file(i.pk) != nil { Image(systemName: "icloud.slash").font(.system(size: 15)).opacity(0.8) }
-                    if !signal.offline { Button { menu = true } label: { Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel("More") }
+                    if !signal.offline { Button { menu = true } label: { SettingsIcon().frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel("More") }
                 }
                 Button { close() } label: { Image(systemName: "xmark").font(.system(size: 20, weight: .semibold)).frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Close")
             }
@@ -288,7 +288,7 @@ struct StoryViewer: View {
     }
 
     /// Under the story: links, something to answer, and the tags you can't tap on the story itself
-    /// ("Show tags at bottom of stories"; never the poster's own).
+    /// ("Show tags at bottom of all stories"; never the poster's own).
     @ViewBuilder private var chips: some View {
         let tags = settings.isOn("tagsBelow") ? s.item?.tagsBelow(poster: s.person?.user.username ?? "") ?? [] : []
         if let i = s.item, !signal.offline, !typing, !tags.isEmpty || !i.links.isEmpty || i.interactive {
@@ -417,33 +417,52 @@ struct StoryViewer: View {
     private func open(_ l: StoryLink) { asking = true; Outside.open(l.url) { asking = false } }
 }
 
-/// A story's "..." menu.
+/// A story's menu, behind the settings icon.
 private struct StoryMenu: View {
     let person: Account; let pk: String?; let say: (String) -> Void
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dismiss) private var dismiss
     @State private var about = false
+    @State private var follows: FollowsYou?
+    @State private var looking = true
+    private var showFollows: Bool { settings.isOn("followsStory") }
     var body: some View {
-        Group { if about { AboutView(person: person) } else { rows } }
-            .presentationDetents([.height(380)]).presentationDragIndicator(.visible).presentationBackground(Color(.systemBackground))
+        Group { if about { AboutView(person: person) { about = false } } else { rows } }
+            .presentationDetents([.height(showFollows ? 350 : 335)]).presentationDragIndicator(.visible).presentationBackground(Color(.systemBackground))
+            .task {
+                guard showFollows else { return }
+                // The wheel turns for 2 seconds at most. An answer after that still shows.
+                let wheel = Task { try? await Task.sleep(nanoseconds: 2_000_000_000); looking = false }
+                follows = await HomeStore.shared.followsYou(person)
+                looking = false
+                wheel.cancel()
+            }
     }
     private var rows: some View {
         VStack(spacing: 0) {
-            Text("@" + person.username).font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary).padding(.vertical, 14)
-            Toggle("Show tags at bottom of stories", isOn: settings.binding("tagsBelow")).font(.system(size: 16)).padding(.horizontal, 20).padding(.vertical, 8)
-            row("Mute account") { mute(posts: true) }
-            row("Mute story only") { mute(posts: false) }
-            if !person.id.isEmpty { row("About this account", stay: true) { about = true } }
-            row("Open in Instagram's viewer") { Nav.shared.open("/stories/\(person.username)/" + (pk.map { $0 + "/" } ?? "")) }
-            row("Cancel") {}
+            Text("@" + person.username).font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 14).padding(.bottom, showFollows ? 0 : 14)
+            // Always the same height, so the rows don't move when it comes in.
+            if showFollows { ZStack {
+                if let follows { Text(follows.words).font(.system(size: 13, weight: .semibold)).foregroundStyle(follows.yes ? Color(red: 0.16, green: 0.65, blue: 0.3) : .red) }
+                else if looking { ProgressView().controlSize(.small) }
+            }
+            .frame(height: 20).padding(.top, 3).padding(.bottom, 6) }
+            row("Open in Instagram's viewer", icon: "arrow.right", bold: true) { Nav.shared.open("/stories/\(person.username)/" + (pk.map { $0 + "/" } ?? "")) }
+            if !person.id.isEmpty { row("About this account", icon: "info.circle", stay: true) { about = true } }
+            row("Mute this profile's stories", colour: .red) { mute() }
+            // The app's own setting: for everyone's stories.
+            Toggle("Show tags at bottom of all stories", isOn: settings.binding("tagsBelow")).font(.system(size: 16)).padding(.horizontal, 20).padding(.vertical, 8)
+            row("Cancel", colour: .secondary) {}
             Spacer(minLength: 0)
         }
     }
-    private func row(_ t: String, stay: Bool = false, _ go: @escaping () -> Void) -> some View {
-        Button { if !stay { dismiss() }; go() } label: { Text(t).font(.system(size: 16)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 14).contentShape(Rectangle()) }.buttonStyle(.plain)
+    private func row(_ t: String, icon: String? = nil, bold: Bool = false, colour: Color = .primary, stay: Bool = false, _ go: @escaping () -> Void) -> some View {
+        Button { if !stay { dismiss() }; go() } label: {
+            HStack(spacing: 7) { Text(t); if let icon { Image(systemName: icon).accessibilityHidden(true) } }
+                .font(.system(size: 16, weight: bold ? .bold : .regular)).foregroundStyle(colour).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 14).contentShape(Rectangle()) }.buttonStyle(.plain)
     }
-    private func mute(posts: Bool) {
-        Task { say(await HomeStore.shared.mute(person, posts: posts, story: true) ? "Muted @\(person.username)" : "Couldn't mute. Try again.") }
+    private func mute() {
+        Task { say(await HomeStore.shared.mute(person, posts: false, story: true) ? "Muted @\(person.username)'s stories" : "Couldn't mute. Try again.") }
     }
 }
 

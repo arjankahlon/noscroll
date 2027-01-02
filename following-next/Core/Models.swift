@@ -33,6 +33,8 @@ struct Media: Equatable, Identifiable {
     let height: Int
     let tags: [Tag]
     let alt: String
+    /// Only when the post has a different caption for each photo.
+    var caption: String?
 
     init(id: String, pictures: [Picture], videoURL: String? = nil, width: Int = 1080, height: Int = 1080, tags: [Tag] = [], alt: String = "") {
         self.id = id; self.pictures = pictures; self.videoURL = videoURL; self.width = width; self.height = height; self.tags = tags; self.alt = alt
@@ -46,6 +48,7 @@ struct Media: Equatable, Identifiable {
         width = m.int("original_width") ?? pics.first?.width ?? 1080
         height = m.int("original_height") ?? pics.first?.height ?? 1080
         alt = m.str("accessibility_caption") ?? ""
+        caption = m.obj("caption")?.str("text")
         tags = (m.obj("usertags")?.arr("in") ?? []).compactMap { t in
             guard let name = t.obj("user")?.str("username") else { return nil }
             let p = (t["position"] as? [NSNumber])?.map(\.doubleValue) ?? [0.5, 0.5]
@@ -88,6 +91,13 @@ struct Post: Equatable, Identifiable {
     let place: String?
     let placeId: String?
     var id: String { code }
+    /// Whether each photo has a caption of its own. Instagram says so: a photo of any other album has none.
+    /// The post's caption is then all of them one after another.
+    var captionPerPhoto: Bool { media.count > 1 && media.contains { $0.caption != nil } }
+    func caption(at slide: Int) -> String {
+        guard captionPerPhoto else { return caption }
+        return media.indices.contains(slide) ? media[slide].caption ?? "" : ""
+    }
     var ratio: Double {
         let m = media.first
         return min(max(Double(m?.width ?? 1) / Double(max(1, m?.height ?? 1)), 0.8), 1.91)

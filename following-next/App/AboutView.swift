@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// "About this account" in a story's "..." menu: the lines Instagram gives, nothing added.
+/// "About this account" in a story's menu: the lines Instagram gives, nothing added.
 struct AboutView: View {
-    let person: Account
+    let person: Account; let back: () -> Void
     private enum Found { case looking, got(AboutAccount), failed }
     @State private var found = Found.looking
     var body: some View {
@@ -26,7 +26,13 @@ struct AboutView: View {
                 }.scrollBounceBehavior(.basedOnSize)
             }
             Spacer(minLength: 0)
-        }.task { await look() }
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .topLeading) {
+            Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                .buttonStyle(.plain).accessibilityLabel("Back").padding(.leading, 8).padding(.top, 10)
+        }
+        .task { await look() }
     }
     private func look() async {
         found = .looking

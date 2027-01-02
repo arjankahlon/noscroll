@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// The settings icon from your profile (pages.js), as an outline: a square with round corners and three lines.
+struct SettingsIcon: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 5.5).strokeBorder(lineWidth: 1.8)
+            .overlay {
+                VStack(alignment: .leading, spacing: 1.7) {
+                    ForEach(Array([10.5, 10.5, 6.7].enumerated()), id: \.offset) { _, w in Capsule().frame(width: w, height: 1.5) }
+                }
+            }
+            .frame(width: 21.25, height: 21.25)
+    }
+}
+
 /// The icons under a post, as the app has always drawn them (Instagram's shapes, on a 24 x 24 grid).
 struct PostIcon: View {
     enum Kind { case heart, comment, plane, lines, bookmark }

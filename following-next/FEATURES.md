@@ -23,11 +23,11 @@ profiles. Tap for the next copy, swipe sideways for the next person, up for the 
 **Stories**: tap forward or back, a photo stays 6 s and a video its length (hold: only the story shows; let go: paused until you move on or press play), tap a visible
 tag or the shared post to open it over the story (hidden tags are listed below; setting to hide them), swipe sideways for the next person, down to close,
 like, reply, mute, links, mentions, shared post. Song name on a photo with music.
-"About this account" in the "..." menu: what Instagram says (date joined, country, verified and so on). Eye button on every
+The menu behind the settings icon says whether they follow you (asked for when it opens); so does their profile, after the "..." next to their name. A setting for each. Someone's profile has no bar with their name at the top, just the app's Back button. "About this account" in the menu behind the settings icon: what Instagram says (date joined, country, verified and so on). Eye button on every
 story Instagram hasn't been told about: a view is sent when you move on, unless you tap the eye (white: left unseen, its ring stays
 red everywhere in the app; grey: it will be sent; watching a hidden one again keeps it hidden and says so). Once it's sent there's no eye.
 The same viewer opens from anyone's ring or a story link on Instagram's pages (profiles, posts, search, chats), with the same marks.
-Instagram's own viewer is only for your own story, highlights, polls and the "..." menu; it never sends views of other people's stories.
+Instagram's own viewer is only for your own story, highlights, polls and that menu; it never sends views of other people's stories.
 Going back to someone lands on the story of theirs you saw last. Likes and replies count as sent only once
 Instagram's answer says so (`QueryName.accepted`).
 A like Instagram turns down is undone at once, with a buzz and a message. Green star: a story for Close Friends.
@@ -44,7 +44,7 @@ order), All (off by default). Default feed setting. Never an old copy of the fee
 
 **Post**: picture, name, bio (hide or show per person; follower limit), location, photos and videos
 with "1/7" and dots (hold the dots and move sideways to go through them), tags on tap, double tap to like, like, comments with count, share, menu (bio,
-mute, unfollow asks twice), save, "Liked by", caption with more, "View all N comments", red date when
+mute, unfollow asks twice), save, "Liked by", caption with more (the photo's own if each has one), "View all N comments", red date when
 old. Videos: Apple's controls, Picture in Picture, 1x/2x.
 
 **Search** (Explore setting), **Messages** (unread badge, tab bar hidden in a chat), **Profile** (own

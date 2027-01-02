@@ -50,6 +50,8 @@ final class WebPage: NSObject, ObservableObject {
     /// A chat, or a story: Instagram's own bar sits at the bottom, so the tab bar goes.
     @Published private(set) var fullHeight = false
     @Published private(set) var path = ""
+    /// Someone's profile: no bar at the top, just the app's Back button, higher up (pages.js, profileTopStep).
+    @Published private(set) var profileTop = false
     let kind: Kind
     let web: WKWebView
     let made = Date()
@@ -102,7 +104,7 @@ final class WebPage: NSObject, ObservableObject {
         guard kind != .signIn else { return }
         var name = "over"
         if case .tab(let t) = kind { name = t.rawValue }
-        add(AppSettings.shared.pageScript + "\nwindow.__FL_TAB = '\(name)';", .atDocumentStart)
+        add(AppSettings.shared.pageScript + "\nwindow.__FL_TAB = '\(name)'; window.__FL_ME = '\(Me.shared.username.lowercased())'; window.__FL_TOP = \(Int(ProfileBack.room));", .atDocumentStart)
         add("window.__NOSCROLL_CONFIG = { \"bundle\": \(PageScripts.rules), \"settings\": \(AppSettings.shared.engineSettingsJSON), \"telemetry\": false };\n" + PageScripts.engine, .atDocumentStart, all: true)
         add(PageScripts.pages, .atDocumentEnd)
     }
@@ -211,11 +213,30 @@ final class WebPage: NSObject, ObservableObject {
         case "badge": Nav.shared.badge = m.int("count") ?? 0
         case "showSettings": Nav.shared.showSettings = true
         case "showGuide": Guide.shared.show = true
-        case "muted":
-            guard let id = m.str("id"), let n = m.str("username") else { return }
-            let on = m.bool("muted") ?? false
-            AppSettings.shared.setMuted(id: id, username: n, muted: on)
-            if on { HomeStore.shared.drop(id); StoryStore.shared.drop(id) }
+        case "profileTop": profileTop = m.bool("on") ?? false
+        case "follows":
+            guard let n = m.str("username"), !n.isEmpty, n != Me.shared.username.lowercased() else { return }
+            Task {
+                let f = await HomeStore.shared.followsYou(Account(id: "", username: n))
+                let o: Obj = f.map { ["username": n, "yes": $0.yes, "youFollow": $0.youFollow] } ?? ["username": n]
+                _ = try? await web.evaluateJavaScript("window.__flFollows && window.__flFollows(\(JSONText.string(o))); 0")
+            }
+        case "captions":
+            guard let code = m.str("code"), !code.isEmpty else { return }
+            Task {
+                guard let list = await HomeStore.shared.captions(code), !list.isEmpty else { return }
+                _ = try? await web.evaluateJavaScript("window.__flCaptions && window.__flCaptions(\(JSONText.string(["code": code, "list": list]))); 0")
+            }
+        // The mute row in the menus on Instagram's pages: how it is now, and the tap.
+        case "muteState", "mute":
+            guard let n = m.str("username"), !n.isEmpty else { return }
+            let on = m.str("type") == "mute" ? m.bool("on") ?? true : nil
+            Task {
+                let home = HomeStore.shared, now = await home.muted(n)
+                var ok = now != nil
+                if let now, let on { ok = on ? await home.mute(Account(id: now.id, username: n), posts: true, story: true) : await home.unmute(now) }
+                _ = try? await web.evaluateJavaScript("window.__flMute && window.__flMute(\(JSONText.string(["username": n, "ok": ok, "muted": on.map { ok ? $0 : !$0 } ?? (now?.what != nil)]))); 0")
+            }
         case "story":
             // A ring or a story link. Your own opens in Instagram's viewer, which has the list of viewers.
             guard let n = m.str("username"), !n.isEmpty else { return }
@@ -316,6 +337,26 @@ struct WebTab: View {
     @ObservedObject var page: WebPage
     var body: some View {
         WebScreen(page: page).ignoresSafeArea(.container, edges: .bottom).toolbar(page.fullHeight ? .hidden : .visible, for: .tabBar)
+            .overlay { if page.profileTop, page.state == .ready, case .tab(let t) = page.kind { ProfileBack { if !page.goBack() { page.open(t.start) } } } }
+    }
+}
+
+/// Back on someone's profile: 15% smaller than on other pages, and up against the clock.
+struct ProfileBack: View {
+    let go: () -> Void
+    static let size: CGFloat = 37.4
+    private static var inset: CGFloat { UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first?.safeAreaInsets.top }.max() ?? 59 }
+    /// How far it can go up without touching the clock.
+    private static var rise: CGFloat { inset >= 59 ? 18 : inset >= 44 ? 9 : 0 }
+    /// What the page leaves free above the picture, more where the button can't go up as far.
+    static var room: CGFloat { 18 - rise }
+    var body: some View {
+        GeometryReader { g in
+            // Lower down under the refresh banner, clear of it.
+            let up = g.frame(in: .global).minY > Self.inset + 1 ? min(Self.rise, 4) : Self.rise
+            Button(action: go) { Image(systemName: "chevron.backward").font(.system(size: 15.3, weight: .semibold)).frame(width: Self.size, height: Self.size).background(.regularMaterial, in: Circle()).padding(5).contentShape(Rectangle()) }
+                .buttonStyle(.plain).accessibilityLabel("Back").offset(x: 5, y: -up - 5)
+        }
     }
 }
 
@@ -325,7 +366,8 @@ struct OverPage: View {
     var body: some View {
         WebScreen(page: page).background(Color(.systemBackground).ignoresSafeArea()).ignoresSafeArea(.container, edges: .bottom)
             .overlay(alignment: .topLeading) {
-                if !page.path.hasPrefix("/stories/") || page.state != .ready {
+                if page.profileTop, page.state == .ready { ProfileBack { back() } }
+                else if !page.path.hasPrefix("/stories/") || page.state != .ready {
                     Button { back() } label: { Image(systemName: "chevron.backward").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44).background(.regularMaterial, in: Circle()) }
                         .buttonStyle(.plain).accessibilityLabel("Back").padding(.leading, 10).padding(.top, 6)
                 }

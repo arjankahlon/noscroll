@@ -176,17 +176,47 @@ final class HomeStore: ObservableObject {
     }
 
     func mute(_ u: Account, posts: Bool = true, story: Bool = false) async -> Bool {
-        var f: [String: String] = [:]
-        if posts { f["target_posts_author_id"] = u.id }
-        if story { f["target_reel_author_id"] = u.id }
-        guard (try? await Instagram.shared.post("/api/v1/friendships/mute_posts_or_story_from_follow/", f)) != nil else { return false }
-        if posts { drop(u.id) }
-        if story { StoryStore.shared.drop(u.id) }
-        AppSettings.shared.setMuted(id: u.id, username: u.username, muted: true)
-        return true
+        let id = u.id, was = AppSettings.shared.mutedAccounts.first { $0.username == u.username }?.what?.lowercased() ?? ""
+        var nowPosts = was.contains("post"), nowStory = was.contains("stor"), ok = true
+        if posts { if await change(.mutePosts, ["target_posts_author_id": id]) { nowPosts = true; drop(id) } else { ok = false } }
+        if story { if await change(.muteStory, ["target_reel_author_id": id]) { nowStory = true; StoryStore.shared.drop(id) } else { ok = false } }
+        AppSettings.shared.setMuted(id: id, username: u.username, posts: nowPosts, story: nowStory)
+        return ok
     }
-    func unmute(_ id: String) async -> Bool {
-        (try? await Instagram.shared.post("/api/v1/friendships/unmute_posts_or_story_from_follow/", ["target_posts_author_id": id, "target_reel_author_id": id])) != nil
+    /// Posts and story, whichever of them is muted.
+    func unmute(_ a: AppSettings.MutedAccount) async -> Bool {
+        var id = a.id
+        if id.isEmpty { id = (try? await idOf(a.username)) ?? "" }
+        guard !id.isEmpty else { return false }
+        let what = a.what?.lowercased() ?? ""
+        var posts = what.contains("post") || !what.contains("stor"), story = what.contains("stor") || !what.contains("post")
+        if posts, await change(.unmutePosts, ["target_posts_author_id": id]) { posts = false }
+        if story, await change(.unmuteStory, ["target_reel_author_id": id]) { story = false }
+        AppSettings.shared.setMuted(id: id, username: a.username, posts: posts, story: story)
+        return !posts && !story
+    }
+    private func change(_ n: QueryName, _ v: Obj) async -> Bool {
+        do { _ = try await Instagram.shared.ask(n, v); return true } catch { Instagram.shared.log("\(n.rawValue): \(error)"); return false }
+    }
+    /// The captions of a post that has a different one for each photo; none for any other post.
+    func captions(_ code: String) async -> [String]? {
+        guard let o = try? await Instagram.shared.ask(.post, ["shortcode": code, "include_longform_landscape_cover": false]),
+              let p = o.obj("data")?.obj("xdt_api__v1__media__shortcode__web_info")?.arr("items").first.flatMap(Post.init) else { return nil }
+        return p.captionPerPhoto ? p.media.map { $0.caption ?? "" } : []
+    }
+    func followsYou(_ u: Account) async -> FollowsYou? {
+        var id = u.id
+        if id.isEmpty { id = StoryStore.shared.people.first { $0.user.username == u.username }?.user.id ?? "" }
+        if id.isEmpty { id = (try? await idOf(u.username)) ?? "" }
+        guard !id.isEmpty, let o = try? await Instagram.shared.ask(.profile, ["id": id]) else { return nil }
+        return FollowsYou(profile: o)
+    }
+    /// Whether someone is muted, by Instagram's own word.
+    func muted(_ username: String) async -> AppSettings.MutedAccount? {
+        guard let id = try? await idOf(username), let o = try? await Instagram.shared.ask(.profile, ["id": id]),
+              let f = o.obj("data")?.obj("user")?.obj("friendship_status") else { return nil }
+        let posts = f.bool("muting") ?? false, story = f.bool("is_muting_reel") ?? false
+        return .init(id: id, username: username, what: posts && story ? "Posts and story muted" : posts ? "Posts muted" : story ? "Story muted" : nil)
     }
     /// Someone's number, from their profile page. nil: there's no such profile.
     func idOf(_ username: String) async throws -> String? {
@@ -198,7 +228,7 @@ final class HomeStore: ObservableObject {
         return await mute(Account(id: id, username: username), posts: posts, story: story)
     }
     func unfollow(_ u: Account) async -> Bool {
-        guard (try? await Instagram.shared.post("/api/v1/friendships/destroy/\(u.id)/", ["user_id": u.id])) != nil else { return false }
+        guard await change(.unfollow, ["target_user_id": u.id, "container_module": "feed_timeline", "nav_chain": ""]) else { return false }
         drop(u.id)
         return true
     }

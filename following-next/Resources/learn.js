@@ -6,7 +6,7 @@
  */
 (function () {
   if (window.__flTeach) return;
-  var NAMES = /^(PolarisFeedTimelineRootV2Query|PolarisStoriesV3(ReelPageStandaloneQuery|SeenMutation)|usePolarisLikeMediaXIG(Like|Unlike)Mutation|usePolarisSaveMedia(Save|Unsave)Mutation|usePolarisStoriesV4LikeMutation(Like|Unlike)Mutation|IGDirectStoryShareReplyMutation|PolarisProfilePageContentQuery)$/;
+  var NAMES = /^(PolarisFeedTimelineRootV2Query|PolarisStoriesV3(ReelPageStandaloneQuery|SeenMutation)|usePolarisLikeMediaXIG(Like|Unlike)Mutation|usePolarisSaveMedia(Save|Unsave)Mutation|usePolarisStoriesV4LikeMutation(Like|Unlike)Mutation|IGDirectStoryShareReplyMutation|PolarisProfilePageContentQuery|PolarisPostRootQuery|usePolaris(Unm|M)ute(Posts|Story)Mutation|usePolarisUnfollowMutation)$/;
   function tell(o) { try { o.type = 'query'; window.webkit.messageHandlers.following.postMessage(o); } catch (e) {} }
   function look(url, body) {
     try {
@@ -36,7 +36,8 @@
   window.__flTeach = function () {
     ['PolarisFeedTimelineRootV2Query', 'PolarisStoriesV3ReelPageStandaloneQuery', 'PolarisStoriesV3SeenMutation', 'usePolarisLikeMediaXIGLikeMutation',
       'usePolarisLikeMediaXIGUnlikeMutation', 'usePolarisStoriesV4LikeMutationLikeMutation', 'usePolarisStoriesV4LikeMutationUnlikeMutation',
-      'usePolarisSaveMediaSaveMutation', 'usePolarisSaveMediaUnsaveMutation', 'IGDirectStoryShareReplyMutation', 'PolarisProfilePageContentQuery'].forEach(function (n) {
+      'usePolarisSaveMediaSaveMutation', 'usePolarisSaveMediaUnsaveMutation', 'IGDirectStoryShareReplyMutation', 'PolarisProfilePageContentQuery', 'PolarisPostRootQuery', 'usePolarisMutePostsMutation',
+      'usePolarisMuteStoryMutation', 'usePolarisUnmutePostsMutation', 'usePolarisUnmuteStoryMutation', 'usePolarisUnfollowMutation'].forEach(function (n) {
       try {
         var q = window.require(n + '.graphql'), id = q && q.params && q.params.id;
         if (/^\d+$/.test(String(id || ''))) tell({ name: n, doc: String(id), takes: ((q.operation && q.operation.argumentDefinitions) || []).map(function (a) { return a.name; }) });

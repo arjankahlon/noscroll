@@ -425,6 +425,34 @@ final class TextTests: XCTestCase {
         let o = JSONText.first(#"for (;;);{"tray":[{"id":"9","user":{"pk":"1","username":"a"},"media_ids":[4060168248640225123]}]}"#)!
         XCTAssertEqual(StoryPerson.row(o)?.first?.pks, ["4060168248640225123"])
     }
+    func testCaptionPerPhoto() {
+        func post(_ a: Any, _ b: Any) -> Post? {
+            Post(["code": "x", "user": ["username": "a", "pk": "1"], "caption": ["text": "one\n\ntwo"],
+                  "carousel_media": [["pk": "1", "caption": a], ["pk": "2", "caption": b]]] as Obj)
+        }
+        let each = post(["text": "one"], ["text": "two"])!
+        XCTAssertTrue(each.captionPerPhoto); XCTAssertEqual(each.caption(at: 0), "one"); XCTAssertEqual(each.caption(at: 1), "two")
+        // Left empty on one photo: nothing there, not everyone else's.
+        XCTAssertEqual(post(["text": "one"], NSNull())!.caption(at: 1), "")
+        // One caption for the whole album.
+        let whole = post(NSNull(), NSNull())!
+        XCTAssertFalse(whole.captionPerPhoto); XCTAssertEqual(whole.caption(at: 1), "one\n\ntwo")
+        // Asked for even after Instagram's own page, which has it off, taught the request.
+        let k = "__relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider"
+        var b = QueryBook(); b.learn(QueryName.feed.rawValue, doc: "9", url: nil, variables: [k: false])
+        XCTAssertEqual(b[.feed].doc, "9"); XCTAssertEqual(b[.feed].variables[k] as? Bool, true)
+    }
+    func testFollowsYou() {
+        func say(_ them: Bool, _ you: Bool) -> String? { FollowsYou(profile: ["data": ["user": ["friendship_status": ["followed_by": them, "following": you]]]])?.words }
+        XCTAssertEqual(say(true, true), "Follows you back"); XCTAssertEqual(say(false, true), "Doesn't follow you back")
+        XCTAssertEqual(say(true, false), "Follows you"); XCTAssertEqual(say(false, false), "Doesn't follow you")
+        XCTAssertNil(FollowsYou(profile: ["data": ["user": NSNull()]]))
+    }
+    func testMutingCountsOnlyIfInstagramSaysSo() {
+        XCTAssertTrue(QueryName.muteStory.accepted(["data": ["xdt_user_mute_story": ["muted_user": ["id": "1"]]]]))
+        XCTAssertFalse(QueryName.muteStory.accepted(["data": ["xdt_user_mute_story": NSNull()]]))
+        XCTAssertFalse(QueryName.unfollow.accepted(["data": Obj()]))
+    }
     func testLearningARequestKeepsOnlySwitches() {
         var b = QueryBook()
         XCTAssertTrue(b.learn("usePolarisLikeMediaXIGLikeMutation", doc: "77", url: nil, variables: ["input": ["media_id": "5"], "x_flag": true, "count": 3], takes: ["input", "include_new"]))

@@ -132,17 +132,6 @@ final class Instagram: NSObject, ObservableObject {
     }
     func page(_ path: String) async throws -> String { try await fetch(path) }
 
-    /// The same, for something that changes your account (save, mute, unfollow).
-    func post(_ path: String, _ fields: [String: String] = [:]) async throws {
-        #if DEBUG
-        if DryRun.on { DryRun.log("POST \(path) \(fields)"); return }
-        #endif
-        var h = Self.appHeaders
-        h["x-instagram-ajax"] = "1"
-        let text = try await fetch(path, post: Self.form(fields), headers: h)
-        guard JSONText.first(text)?.str("status") == "ok" else { throw IGError.refused(String(text.prefix(160))) }
-    }
-
     /// One of Instagram's own named requests. If it's turned down: once more with a fresh session, then
     /// once more after looking up how Instagram's site asks now.
     func ask(_ name: QueryName, _ vars: Obj, seconds: Double = 25) async throws -> Obj {
@@ -289,7 +278,7 @@ extension Instagram: WKNavigationDelegate {
 
 extension QueryName {
     var changesSomething: Bool {
-        switch self { case .like, .unlike, .save, .unsave, .storySeen, .storyLike, .storyUnlike, .storyReply: return true; default: return false }
+        switch self { case .like, .unlike, .save, .unsave, .storySeen, .storyLike, .storyUnlike, .storyReply, .mutePosts, .muteStory, .unmutePosts, .unmuteStory, .unfollow: return true; default: return false }
     }
 }
 

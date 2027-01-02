@@ -111,9 +111,10 @@ struct PostCard: View, Equatable {
         VStack(alignment: .leading, spacing: 4) {
             let likes = Format.likes(post)
             if !likes.isEmpty { likes.reduce(Text("")) { $0 + Text($1.0).fontWeight($1.1 ? .semibold : .regular) } }
-            if !post.caption.isEmpty {
-                let long = post.caption.count > 90 || post.caption.contains("\n")
-                (Text(post.user.username).fontWeight(.semibold) + Text(" " + (open || !long ? post.caption : post.caption.split(whereSeparator: \.isNewline).joined(separator: " ")))).lineLimit(open || !long ? nil : 2).fixedSize(horizontal: false, vertical: true)
+            let caption = post.caption(at: slide)
+            if !caption.isEmpty {
+                let long = caption.count > 90 || caption.contains("\n")
+                (Text(post.user.username).fontWeight(.semibold) + Text(" " + (open || !long ? caption : caption.split(whereSeparator: \.isNewline).joined(separator: " ")))).lineLimit(open || !long ? nil : 2).fixedSize(horizontal: false, vertical: true)
                     .contentShape(Rectangle()).onTapGesture { open = true }
                 if long && !open { Button("more") { open = true }.foregroundStyle(.secondary) }
             }

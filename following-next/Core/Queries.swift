@@ -22,6 +22,12 @@ enum QueryName: String, CaseIterable {
     case save = "usePolarisSaveMediaSaveMutation"
     case unsave = "usePolarisSaveMediaUnsaveMutation"
     case profile = "PolarisProfilePageContentQuery"
+    case post = "PolarisPostRootQuery"
+    case mutePosts = "usePolarisMutePostsMutation"
+    case muteStory = "usePolarisMuteStoryMutation"
+    case unmutePosts = "usePolarisUnmutePostsMutation"
+    case unmuteStory = "usePolarisUnmuteStoryMutation"
+    case unfollow = "usePolarisUnfollowMutation"
 
     var fallback: Query {
         let p = "__relay_internal__pv__Polaris", s = "relayprovider"
@@ -30,7 +36,7 @@ enum QueryName: String, CaseIterable {
         }
         switch self {
         case .feed: return Query(doc: "30119249694430012", url: "/graphql/query", extra: switches([
-            "ShortDramaEnabled": true, "ProductTagIndicatorEnabled": false, "LinksInMediaEnabled": true, "MultiCaptionCarouselEnabled": false,
+            "ShortDramaEnabled": true, "ProductTagIndicatorEnabled": false, "LinksInMediaEnabled": true, "MultiCaptionCarouselEnabled": true,
             "FeaturesViewCountEnabled": true, "ThreadsStyleCommentsEnabled": false, "ReelsRecoDebugOverlayEnabled": false,
             "LegalReportEnabled": false, "AdDebugToolEnabled": false, "SuggestedUserFeedUnitCardsEnabled": true]))
         case .reels: return Query(doc: "39989351314045574", extra: switches(["CommunityNoteStoriesLabelEnabled": false]))
@@ -42,6 +48,14 @@ enum QueryName: String, CaseIterable {
         case .storyReply: return Query(doc: "29327482173525974")
         case .save: return Query(doc: "27365486596441074")
         case .unsave: return Query(doc: "27371251859134880")
+        case .post: return Query(doc: "29641731862165017", extra: switches([
+            "ShortDramaEnabled": true, "ProductTagIndicatorEnabled": false, "LinksInMediaEnabled": true, "MultiCaptionCarouselEnabled": true,
+            "FeaturesViewCountEnabled": true, "ThreadsStyleCommentsEnabled": false, "LegalReportEnabled": false, "AdDebugToolEnabled": false]))
+        case .mutePosts: return Query(doc: "36105467102431300")
+        case .muteStory: return Query(doc: "27469196189379050")
+        case .unmutePosts: return Query(doc: "26763085236678376")
+        case .unmuteStory: return Query(doc: "27418767487792418")
+        case .unfollow: return Query(doc: "27789106940691111")
         case .profile: return Query(doc: "40158838120366999", extra: {
             var o = (try? JSONSerialization.jsonObject(with: Data(switches(["CannesGuardianExperienceEnabled": true, "CASB976ProfileEnabled": false,
                 "ProfileInformTreatmentBannerEnabled": false, "WebSchoolsEnabled": false, "ProfileRingsGradientEnabled": true,
@@ -62,6 +76,11 @@ extension QueryName {
         case .storyLike: return d.obj("xig_send_story_like")?.bool("status") == true
         case .storyUnlike: return d.obj("xig_unsend_story_like")?.bool("status") == true
         case .storyReply: return d.obj("direct_story_share_reply_with_slide_message_response") != nil
+        case .mutePosts: return d.obj("xdt_user_mute_posts")?.obj("muted_user") != nil
+        case .muteStory: return d.obj("xdt_user_mute_story")?.obj("muted_user") != nil
+        case .unmutePosts: return d.obj("xdt_user_unmute_posts")?.obj("unmuted_user") != nil
+        case .unmuteStory: return d.obj("xdt_user_unmute_story")?.obj("unmuted_user") != nil
+        case .unfollow: return d.obj("xdt_destroy_friendship") != nil
         default: return true
         }
     }
@@ -70,7 +89,13 @@ extension QueryName {
 /// What's known about each request, defaults replaced by anything newer the pages have shown.
 struct QueryBook: Codable, Equatable {
     private var learned: [String: Query] = [:]
-    subscript(_ n: QueryName) -> Query { learned[n.rawValue] ?? n.fallback }
+    subscript(_ n: QueryName) -> Query {
+        var q = learned[n.rawValue] ?? n.fallback
+        // Instagram's own site has this off, so its pages teach it that way; the app wants each photo's own caption.
+        if n == .feed || n == .post { var v = q.variables; v[QueryBook.captions] = true; q.extra = JSONText.string(v) }
+        return q
+    }
+    private static let captions = "__relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider"
 
     /// A request seen in one of Instagram's pages: `variables` as it was sent, or nil if only the id
     /// is known, with the names of the switches it takes. Returns true if that's news.
@@ -92,5 +117,5 @@ struct QueryBook: Codable, Equatable {
     }
     mutating func forget(_ n: QueryName) { learned[n.rawValue] = nil }
     private static let own: Set<String> = ["input", "data", "after", "before", "first", "last", "variant", "id", "reel_ids_arr", "media_id", "is_highlight",
-        "send_data", "reelId", "reelMediaId", "reelMediaOwnerId", "reelMediaTakenAt", "viewSeenAt"]
+        "shortcode", "target_posts_author_id", "target_reel_author_id", "target_user_id", "container_module", "nav_chain", "send_data", "reelId", "reelMediaId", "reelMediaOwnerId", "reelMediaTakenAt", "viewSeenAt"]
 }
